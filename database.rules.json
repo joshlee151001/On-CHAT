@@ -3,15 +3,134 @@
     "presence": {
       "$uid": {
         ".read": "auth != null",
-        ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true"
+        ".write": "auth != null && auth.uid == $uid"
       }
     },
     "typing": {
       "$roomId": {
-        ".read": "auth != null && auth.token.email_verified == true",
+        ".read": "auth != null",
         "$uid": {
-          ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true",
+          ".write": "auth != null && auth.uid == $uid",
           ".validate": "newData.hasChildren(['p', 't']) && newData.child('t').isNumber() && newData.child('p').isString()"
+        }
+      }
+    },
+    "tjmart": {
+      "kiosks": {
+        ".read": true,
+        "$k": {
+          ".write": "$k.matches(/^k([1-9]|1[0-9]|20)$/)",
+          ".validate": "newData.hasChildren(['state', 'at']) && newData.child('state').isString() && newData.child('state').val().matches(/^(idle|calling|coming)$/) && newData.child('at').isNumber()",
+          "state": {
+            ".validate": true
+          },
+          "at": {
+            ".validate": true
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      },
+      "store": {
+        ".read": true,
+        "config": {
+          ".write": true,
+          ".validate": "newData.hasChildren(['pin', 'staffCode']) && newData.child('pin').isString() && newData.child('pin').val().length <= 8 && newData.child('staffCode').isString() && newData.child('staffCode').val().length <= 40"
+        },
+        "products": {
+          ".write": "!newData.exists()",
+          "$id": {
+            ".write": true,
+            ".validate": "!newData.exists() || (newData.child('name').isString() && newData.child('name').val().length <= 40 && newData.child('price').isNumber() && newData.child('barcode').isString() && newData.child('barcode').val().length <= 40)"
+          }
+        },
+        "members": {
+          ".write": "!newData.exists()",
+          "$phone": {
+            ".write": "$phone.matches(/^01[0-9]{8,9}$/)",
+            ".validate": "!newData.exists() || newData.child('points').isNumber()"
+          }
+        },
+        "sales": {
+          ".write": "!newData.exists()",
+          "$id": {
+            ".write": true,
+            ".validate": "!newData.exists() || (newData.child('paid').isNumber() && newData.child('at').isNumber())"
+          }
+        }
+      }
+    },
+    "onstock": {
+      "users": {
+        "$u": {
+          ".read": true,
+          ".write": true,
+          ".validate": "newData.hasChildren(['nick', 'pinHash', 'cash']) && newData.child('cash').isNumber() && newData.child('nick').isString() && newData.child('nick').val().length <= 12 && newData.child('pinHash').isString()"
+        }
+      }
+    },
+    "onhome": {
+      "vaults": {
+        "$h": {
+          ".read": "$h.length == 64",
+          ".write": "$h.length == 64",
+          ".validate": "!newData.exists() || newData.hasChildren(['updatedAt'])"
+        }
+      }
+    },
+    "ondraw": {
+      "users": {
+        "$uid": {
+          ".read": "auth != null && auth.uid == $uid",
+          ".write": "auth != null && auth.uid == $uid"
+        }
+      }
+    },
+    "taeyun": {
+      ".read": true,
+      "quiz": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['name', 'questions']) && newData.child('name').isString() && newData.child('name').val().length <= 8"
+      },
+      "config": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['pinHash']) && newData.child('pinHash').isString()"
+      },
+      "players": {
+        ".write": "!newData.exists()",
+        "$p": {
+          ".write": true,
+          ".validate": "!newData.exists() || (newData.child('name').isString() && newData.child('name').val().length <= 10 && newData.child('score').isNumber() && newData.child('total').isNumber())"
+        }
+      }
+    },
+    "solcafe": {
+      ".read": true,
+      "menu": {
+        ".write": true,
+        "$id": {
+          ".validate": "!newData.exists() || (newData.child('name').isString() && newData.child('name').val().length <= 20 && newData.child('price').isNumber() && (!newData.child('img/v').exists() || newData.child('img/v').val().length <= 150000))"
+        }
+      },
+      "config": {
+        ".write": true
+      },
+      "counter": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['date', 'n']) && newData.child('n').isNumber()"
+      },
+      "orders": {
+        ".write": "!newData.exists()",
+        "$o": {
+          ".write": true,
+          ".validate": "!newData.exists() || (newData.child('no').isNumber() && newData.child('total').isNumber() && newData.child('status').isString())"
+        }
+      },
+      "ads": {
+        ".write": true,
+        "$a": {
+          ".validate": "!newData.exists() || (newData.child('title').isString() && newData.child('title').val().length <= 30 && (!newData.child('img/v').exists() || newData.child('img/v').val().length <= 150000))"
         }
       }
     }

@@ -1,7 +1,9 @@
 // OnChat 서비스 워커: 홈 화면 앱으로 열리게 하고, 알림을 누르면 그 채팅방을 열어 줌
-const CACHE = "onchat-v8"; // 빨리 열리게
+const CACHE = "onchat-v9"; // 빨리 열리게 (파일을 바꾸면 숫자 올리기)
 const LIB = "onchat-lib-13.1.0"; // Firebase 프로그램 (버전이 주소에 있어서 안 바뀜)
-const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
+const BUILD = "20261128a"; // index.html 의 ?b= 값과 똑같이
+const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png",
+  "./css/style.css?b=" + BUILD, "./js/app.js?b=" + BUILD, "./js/emoticons.js?b=" + BUILD];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

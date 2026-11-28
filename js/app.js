@@ -1,0 +1,7148 @@
+// 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
+import { EMOTICONS } from "./emoticons.js?b=20261128a";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
+import {
+  getAuth,
+  signOut,
+  onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  deleteUser,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+  updateEmail,
+} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  setDoc,
+  deleteDoc,
+  collection,
+  onSnapshot,
+  serverTimestamp,
+  updateDoc,
+  query,
+  where,
+  orderBy,
+  limitToLast,
+  writeBatch,
+  increment,
+  getDocs,
+  endBefore,
+  startAfter,
+  limit,
+  arrayUnion,
+  arrayRemove,
+  disableNetwork,
+  enableNetwork,
+} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
+import {
+  getDatabase,
+  ref as dbRef,
+  onValue,
+  set as dbSet,
+  remove as dbRemove,
+  push as dbPush,
+  onDisconnect,
+  serverTimestamp as rtdbNow,
+  goOffline,
+  goOnline,
+} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-database.js";
+
+/* ================= Firebase 연결 ================= */
+const firebaseConfig = {
+  apiKey: "AIzaSyDtaB6Me_uGpgZaW6ca4p6NVk_TEbxO6IA",
+  authDomain: "onchat-fc78e.firebaseapp.com",
+  databaseURL: "https://onchat-fc78e-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "onchat-fc78e",
+  storageBucket: "onchat-fc78e.firebasestorage.app",
+  messagingSenderId: "939252436157",
+  appId: "1:939252436157:web:d8a55283aa9c17fa6e3bd4",
+  measurementId: "G-0B96XSHJK1",
+};
+
+// 👉 Cloudflare 알림 서버 주소 (예: "https://onchat-push.아이디.workers.dev"). 비어 있으면 앱 꺼진 알림은 꺼짐
+const APP_VERSION = "2026.11.28a"; // 설정 맨 아래에 보임 (새 버전 받았는지 확인용)
+// 사람들에게 보이는 버전은 제작자가 설정에서 정함 (기본 V1.2.4)
+const DEFAULT_SHOWN_VERSION = "V1.2.4";
+let shownVersion = DEFAULT_SHOWN_VERSION;
+function renderShownVersion() {
+  const v = document.getElementById("app-version");
+  if (v) v.textContent = "OnChat " + shownVersion;
+  const sub = document.getElementById("ver-row-sub");
+  if (sub) sub.textContent = `지금: ${shownVersion} · 모든 사람 설정에 보여요`;
+}
+setTimeout(renderShownVersion, 0);
+const PUSH_URL = "https://onchat.joshlee151001.workers.dev".replace(/\/$/, "");
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const rtdb = getDatabase(app); // 접속 중 / 입력 중 표시용
+
+/* ================= 공통 도우미 ================= */
+const $ = (id) => document.getElementById(id);
+
+// 화면 상태
+let myPhone = null;         // 내 번호
+let me = null;              // 내 정보 { phone, nickname, ... }
+let friends = [];           // 친구 목록 [{ phone, nickname, ... }]
+let friendSet = new Set();  // 친구 번호 모음 (이미 친구인지 빠르게 확인)
+let stopListeners = [];     // 로그아웃 때 실시간 감시 끄기용
+
+// 채팅 상태
+let rooms = [];             // 내 채팅방 목록
+let currentRoom = null;     // 지금 열려 있는 채팅방 { id, type, members, lastRead, joinedAt, ... }
+let roomMessages = [];      // 지금 방의 메시지들
+let stopRoomListeners = []; // 방 나갈 때 실시간 감시 끄기용
+const userCache = new Map(); // 번호 → 프로필 읽기 작업 (같은 사람 반복해서 안 읽게)
+const userInfo = new Map();  // 번호 → 이미 읽어온 프로필 (화면 그릴 때 바로 꺼내 씀)
+
+// 차단 / 알림 / 이전 대화 상태
+let blocked = new Map();    // 지금 차단 중인 번호 → 차단한 시간
+let blockRanges = new Map(); // 번호 → 차단했던 기간들 [{from, to}]
+let allRooms = [];          // 차단한 1:1 방까지 포함한 전체 목록
+let roomsLoaded = false;    // 처음 목록 불러올 땐 알림 안 띄움
+let bdayChecked = false;    // 오늘 생일 확인을 했는지
+const seenUnread = new Map(); // 방 → 마지막으로 본 안 읽음 수 (늘어나면 새 메시지)
+const PAGE = 50;            // 한 번에 불러오는 메시지 수
+let session = 0;           // 로그인할 때마다 +1 (로그아웃 뒤 늦게 도착한 응답 무시용)
+let hasMore = false;
+let loadingOlder = false;
+
+function cacheUser(user) {
+  userInfo.set(user.phone, user);
+  userCache.set(user.phone, Promise.resolve(user));
+}
+
+function getUser(phone) {
+  if (!userCache.has(phone)) {
+    userCache.set(
+      phone,
+      getDoc(doc(db, "users", phone))
+        .then((s) => {
+          const user = s.exists() ? s.data() : { phone, nickname: "알 수 없음", photo: "" };
+          userInfo.set(phone, user);
+          return user;
+        })
+        .catch(() => {
+          // 인터넷이 잠깐 끊겼을 때 등: 다음에 다시 읽어보게 기억 지우고 임시 이름으로
+          userCache.delete(phone);
+          return userInfo.get(phone) || { phone, nickname: formatPhone(phone), photo: "" };
+        })
+    );
+  }
+  return userCache.get(phone);
+}
+
+function userOf(phone) {
+  if (phone === myPhone && me) return me;
+  return withAlias(userInfo.get(phone) || { phone, nickname: formatPhone(phone), photo: "" });
+}
+
+// 내가 정한 친구 이름 (나한테만 보임)
+let aliases = new Map(); // 번호 → 이름
+function withAlias(user) {
+  if (!user || user.phone === myPhone) return user;
+  const alias = aliases.get(user.phone);
+  return alias ? { ...user, nickname: alias, realNickname: user.realNickname || user.nickname } : user;
+}
+
+function nameOf(phone) {
+  return userOf(phone).nickname;
+}
+
+function formatPhone(value) {
+  const d = String(value).replace(/\D/g, "").slice(0, 11);
+  if (d.length < 4) return d;
+  if (d.length < 8) return `${d.slice(0, 3)}-${d.slice(3)}`;
+  return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+}
+
+function onlyDigits(value) {
+  return String(value).replace(/\D/g, "");
+}
+
+function isValidPhone(phone) {
+  return /^01\d{8,9}$/.test(phone);
+}
+
+// 요소 만들기 (innerHTML 대신 써서 닉네임에 이상한 코드가 들어와도 안전)
+// 폰(손가락 터치 화면)인지: 폰에선 Enter가 줄바꿈
+function phoneKeyboard() {
+  try {
+    if (matchMedia("(hover: none) and (pointer: coarse)").matches) return true;
+  } catch (e) { /* 옛 브라우저 */ }
+  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// 우리 앱이 만든 사진(data:image/... base64)만 허용 → 이상한 주소/스크립트 차단
+const SAFE_IMAGE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+function safeImage(src) {
+  return typeof src === "string" && SAFE_IMAGE.test(src) ? src : "";
+}
+
+function paintAvatar(node, user) {
+  const photo = safeImage(user.photo);
+  if (photo) {
+    node.style.backgroundImage = `url("${photo}")`;
+    node.textContent = "";
+  } else {
+    node.style.backgroundImage = "";
+    node.textContent = (user.nickname || "?").charAt(0);
+  }
+}
+
+function makeAvatar(user) {
+  const a = el("div", "avatar");
+  paintAvatar(a, user);
+  return a;
+}
+
+function toast(text) {
+  const t = el("div", "toast", text);
+  $("app").appendChild(t);
+  setTimeout(() => t.remove(), 1800);
+}
+
+// 전화번호 입력칸 자동 하이픈
+for (const id of ["phone", "search-phone"]) {
+  $(id).addEventListener("input", (e) => {
+    e.target.value = formatPhone(e.target.value);
+  });
+}
+
+/* ================= 사진 압축 ================= */
+// 사진을 캔버스에 줄여 그린 뒤 JPEG 글자(data URL)로 바꿈
+// Firestore 문서 하나는 1MB까지라서 maxBytes 아래로 맞춤
+function compressImage(file, { maxSide, quality, maxBytes }) {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new Error("사진 파일이 아니에요"));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let side = maxSide;
+      let q = quality;
+      for (let tries = 0; tries < 14; tries++) {
+        const scale = Math.min(1, side / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff"; // 투명 PNG 배경이 까맣게 되는 것 방지
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/jpeg", q);
+        if (data.length <= maxBytes) {
+          resolve(data);
+          return;
+        }
+        // 너무 크면 화질/크기 줄여서 다시
+        if (q > 0.5) q -= 0.1;
+        else side = Math.round(side * 0.8);
+      }
+      reject(new Error("사진이 너무 커요"));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("사진을 읽지 못했어요"));
+    };
+    img.src = url;
+  });
+}
+
+/* ================= 다크모드 ================= */
+const savedTheme = localStorage.getItem("onchat-theme");
+if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+
+function isDark() {
+  const t = document.documentElement.dataset.theme;
+  if (t) return t === "dark";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+// 자동(아이폰 설정 따라가기) → 밝게 → 어둡게 → 자동…
+function updateThemeSwitch() {
+  const t = document.documentElement.dataset.theme || "auto";
+  $("theme-value").textContent = { auto: "자동", light: "밝게", dark: "어둡게" }[t] + " ›";
+  $("theme-sub").textContent = { auto: "아이폰 설정 따라가기 (밤엔 자동으로 어둡게)", light: "항상 밝은 화면", dark: "항상 어두운 화면" }[t];
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", isDark() ? "#1E1A16" : meta.dataset.light || meta.getAttribute("content"));
+}
+
+$("theme-row").addEventListener("click", () => {
+  const cur = document.documentElement.dataset.theme || "auto";
+  const next = { auto: "light", light: "dark", dark: "auto" }[cur];
+  if (next === "auto") { delete document.documentElement.dataset.theme; localStorage.removeItem("onchat-theme"); }
+  else { document.documentElement.dataset.theme = next; localStorage.setItem("onchat-theme", next); }
+  updateThemeSwitch();
+  toast({ auto: "🌗 자동: 아이폰 설정을 따라가요", light: "☀️ 항상 밝은 화면", dark: "🌙 항상 어두운 화면" }[next]);
+});
+(() => {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.dataset.light = meta.getAttribute("content");
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", updateThemeSwitch);
+})();
+updateThemeSwitch();
+
+
+/* ================= Face ID 잠금 (WebAuthn: 얼굴/지문은 폰 밖으로 안 나가요) ================= */
+const LOCK_KEY = "onchat-lock";
+const LOCK_DELAYS = [[0, "바로"], [60000, "1분 뒤"], [300000, "5분 뒤"], [1800000, "30분 뒤"]];
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+function lockInfo() { try { return JSON.parse(localStorage.getItem(LOCK_KEY) || "null"); } catch (e) { return null; } }
+let lockHiddenAt = 0;
+let lockBusy = false;
+function updateLockRows() {
+  const info = lockInfo();
+  $("lock-switch").classList.toggle("on", !!info);
+  $("lock-time-row").classList.toggle("hidden", !info);
+  if (info) $("lock-time").textContent = (LOCK_DELAYS.find((d) => d[0] === (info.delay || 0)) || LOCK_DELAYS[0])[1] + " ›";
+}
+async function faceCheck(info) {
+  const cred = await navigator.credentials.get({
+    publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{ type: "public-key", id: unb64u(info.id) }],
+      userVerification: "required",
+      timeout: 60000,
+    },
+  });
+  return !!cred;
+}
+function showLock() {
+  if (!lockInfo()) return;
+  $("lock-screen").classList.remove("hidden");
+  $("lock-pw-form").classList.add("hidden");
+  $("lock-pw-btn").classList.remove("hidden");
+  $("lock-msg").textContent = "";
+}
+function hideLock() {
+  $("lock-screen").classList.add("hidden");
+  $("lock-pw").value = "";
+}
+async function tryFaceUnlock() {
+  const info = lockInfo();
+  if (!info) return hideLock();
+  if (lockBusy) return;
+  lockBusy = true;
+  $("lock-msg").textContent = "";
+  try {
+    if (await faceCheck(info)) hideLock();
+  } catch (e) {
+    $("lock-msg").textContent = e && e.name === "NotAllowedError" ? "확인하지 못했어요. 다시 눌러 주세요" : "Face ID를 쓸 수 없어요. 비밀번호로 열어 주세요";
+  } finally { lockBusy = false; }
+}
+$("lock-face").addEventListener("click", tryFaceUnlock);
+$("lock-pw-btn").addEventListener("click", () => {
+  $("lock-pw-form").classList.remove("hidden");
+  $("lock-pw-btn").classList.add("hidden");
+  setTimeout(() => $("lock-pw").focus(), 100);
+});
+$("lock-pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const user = auth.currentUser;
+  const pw = $("lock-pw").value;
+  if (!user || !user.email) { hideLock(); return; }
+  try {
+    await signInWithEmailAndPassword(auth, user.email, pw);
+    hideLock();
+  } catch (err) {
+    $("lock-msg").textContent = "비밀번호가 맞지 않아요";
+    $("lock-pw").value = "";
+  }
+});
+$("lock-row").addEventListener("click", async () => {
+  const info = lockInfo();
+  if (info) {
+    // 끌 때도 본인 확인 (동생이 몰래 못 끄게)
+    try { if (!(await faceCheck(info))) return; } catch (e) { return toast("본인 확인을 하지 못했어요"); }
+    localStorage.removeItem(LOCK_KEY);
+    updateLockRows();
+    return toast("🔓 Face ID 잠금을 껐어요");
+  }
+  try {
+    if (!window.PublicKeyCredential || !(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) {
+      return toast("이 기기에서는 Face ID 잠금을 쓸 수 없어요");
+    }
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: "OnChat" },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: myPhone || "onchat", displayName: ((typeof userOf === "function" && userOf(myPhone)) || {}).nickname || "온챗" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "discouraged" },
+        timeout: 60000,
+        attestation: "none",
+      },
+    });
+    if (!cred) return;
+    localStorage.setItem(LOCK_KEY, JSON.stringify({ id: b64u(cred.rawId), delay: 0, phone: myPhone }));
+    updateLockRows();
+    toast("🔒 Face ID 잠금을 켰어요. 다음에 열 때부터 확인해요");
+  } catch (e) {
+    toast(e && e.name === "NotAllowedError" ? "Face ID 등록을 취소했어요" : "Face ID를 켜지 못했어요");
+  }
+});
+$("lock-time-row").addEventListener("click", () => {
+  const info = lockInfo();
+  if (!info) return;
+  const i = LOCK_DELAYS.findIndex((d) => d[0] === (info.delay || 0));
+  info.delay = LOCK_DELAYS[(i + 1) % LOCK_DELAYS.length][0];
+  localStorage.setItem(LOCK_KEY, JSON.stringify(info));
+  updateLockRows();
+});
+document.addEventListener("visibilitychange", () => {
+  const info = lockInfo();
+  if (!info) return;
+  if (document.visibilityState === "hidden") lockHiddenAt = Date.now();
+  else if (lockHiddenAt && Date.now() - lockHiddenAt >= (info.delay || 0) && !call) showLock();
+});
+updateLockRows();
+if (lockInfo()) { showLock(); setTimeout(tryFaceUnlock, 400); }
+// 테스트·문제 확인용
+window.__onchat = { get failedSends() { return failedSends; }, loadOutbox: () => loadOutbox(), flushOutbox: () => flushOutbox(), keepAwake: (on) => keepAwake(on), showLock: () => showLock() };
+
+
+/* ================= 비밀번호 만들기 / 변경 ================= */
+// 예전에 Gmail로 가입한 사람 → 전화번호 로그인용 비밀번호 만들기 (계정 주소를 전화번호 주소로 옮김)
+// 전화번호로 가입한 사람 → 비밀번호 변경
+const PHONE_DOMAIN = "@onchat-fc78e.firebaseapp.com";
+function isGmailAccount() {
+  const u = auth.currentUser;
+  return !!(u && u.email && !u.email.endsWith(PHONE_DOMAIN));
+}
+function renderPwRow() {
+  const g = isGmailAccount();
+  $("pw-row-title").textContent = g ? "비밀번호 만들기" : "비밀번호 변경";
+  $("pw-row-sub").textContent = g ? "Gmail 없이 전화번호로 로그인할 수 있어요" : "로그인할 때 쓰는 비밀번호";
+}
+function openPwModal() {
+  const g = isGmailAccount();
+  $("pw-form").reset();
+  $("pw-msg").textContent = "";
+  $("pw-title").textContent = g ? "비밀번호 만들기" : "비밀번호 변경";
+  $("pw-desc").textContent = g
+    ? "이제 Gmail 대신 전화번호 + 비밀번호로 로그인해요. 새 비밀번호를 만들면 다음부터는 전화번호로 들어오면 돼요. (친구·채팅은 그대로예요)"
+    : "";
+  $("pw-desc").classList.toggle("hidden", !g);
+  $("pw-cur-label").textContent = g ? "지금 Gmail 로그인 비밀번호" : "지금 비밀번호";
+  $("pw-save").textContent = g ? "비밀번호 만들기" : "바꾸기";
+  $("pw-forgot").classList.toggle("hidden", !g);
+  openModal("pw-modal");
+  setTimeout(() => $("pw-cur").focus(), 100);
+}
+$("pw-row").addEventListener("click", openPwModal);
+
+function pwError(err) {
+  const code = err && err.code;
+  if (["auth/invalid-credential", "auth/invalid-login-credentials", "auth/wrong-password"].includes(code)) return "지금 비밀번호가 맞지 않아요.";
+  if (code === "auth/too-many-requests") return "너무 많이 시도했어요. 잠시 뒤에 다시 해 주세요.";
+  if (code === "auth/weak-password") return "비밀번호를 6자 이상으로 해 주세요.";
+  if (code === "auth/email-already-in-use") return "이 전화번호로 만든 계정이 따로 있어요. 그 계정으로 로그인해 주세요.";
+  if (code === "auth/operation-not-allowed") return "관리자 설정이 필요해요. (Firebase → Authentication → 설정 → 이메일 열거 보호 끄기)";
+  if (code === "auth/network-request-failed") return "인터넷 연결을 확인해 주세요.";
+  return "바꾸지 못했어요. (" + (code || (err && err.message) || "오류") + ")";
+}
+
+$("pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const user = auth.currentUser;
+  if (!user || !myPhone) return;
+  const cur = $("pw-cur").value;
+  const pw1 = $("pw-new").value;
+  const pw2 = $("pw-new2").value;
+  const msg = $("pw-msg");
+  if (pw1.length < 6) { msg.textContent = "새 비밀번호는 6자 이상으로 해 주세요."; return $("pw-new").focus(); }
+  if (pw1 !== pw2) { msg.textContent = "새 비밀번호가 서로 달라요."; return $("pw-new2").focus(); }
+  const gmail = isGmailAccount();
+  if (!gmail && pw1 === cur) { msg.textContent = "지금 비밀번호와 다르게 해 주세요."; return; }
+  const btn = $("pw-save");
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "잠시만요...";
+  msg.textContent = "";
+  try {
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, cur));
+    if (gmail) await updateEmail(user, phoneEmail(myPhone));
+    await updatePassword(user, pw1);
+    closeModal("pw-modal");
+    renderPwRow();
+    if (gmail) {
+      alert("비밀번호를 만들었어요!\n\n다음부터는 '기존 프로필로 로그인'에서\n전화번호 " + formatPhone(myPhone) + " + 새 비밀번호로 들어오면 돼요.");
+    } else {
+      toast("🔑 비밀번호를 바꿨어요");
+    }
+  } catch (err) {
+    console.warn(err);
+    msg.textContent = pwError(err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
+
+$("pw-forgot").addEventListener("click", async () => {
+  const user = auth.currentUser;
+  if (!user || !isGmailAccount()) return;
+  try {
+    await sendPasswordResetEmail(auth, user.email, verifyUrl());
+    $("pw-msg").textContent = "";
+    toast("📧 " + user.email + "(으)로 비밀번호 재설정 메일을 보냈어요");
+  } catch (err) {
+    console.warn(err);
+    $("pw-msg").textContent = pwError(err);
+  }
+});
+
+// Gmail 계정이면 하루에 한 번 비밀번호 만들기 안내
+function nudgeGmailPassword() {
+  renderPwRow();
+  if (!isGmailAccount()) return;
+  const key = "onchat-pwnudge-" + auth.currentUser.uid;
+  const today = new Date().toDateString();
+  try { if (localStorage.getItem(key) === today) return; localStorage.setItem(key, today); } catch (e) { /* 괜찮음 */ }
+  setTimeout(() => {
+    if (!myPhone || document.querySelector(".overlay:not(.hidden)")) return;
+    openPwModal();
+  }, 1500);
+}
+
+
+/* ================= 제작자 ================= */
+// 제작자 번호는 코드에 직접 쓰지 않고 SHA-256 값만 저장
+const CREATOR_HASH = "36fb1385853887a7d2228a43a76194404e95794100bd21a8744623a034ac7702";
+let creatorMode = false;
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function checkCreator(phone) {
+  let ok = false;
+  try { ok = (await sha256Hex(phone)) === CREATOR_HASH; } catch (e) { ok = false; }
+  if (phone !== myPhone) return;
+  creatorMode = ok;
+  $("creator-section").classList.toggle("hidden", !ok);
+  if (ok) { startCreatorInbox(); startReports(); }
+  renderOcRow();
+  renderGiftTabs();
+}
+
+/* ================= 프로필 배경 공감 (스티커처럼 계속 쌓임) ================= */
+// 누를 때마다 +1 → 친구 배경에 이모지 스티커가 쌓임 (무한)
+// 많이 눌러도 저장은 잠깐 모았다가 한 번에 (Firestore 무료 쓰기 횟수 아끼기)
+// 공감 이모지: 버튼은 하나 (기본 ❤️), 누르는 사람이 아래 중에서 골라 바꿀 수 있음
+const LIKE_KINDS = [
+  ["heart", "❤️"], ["like", "👍"], ["haha", "😆"], ["wow", "😮"], ["sad", "😢"],
+  ["fire", "🔥"], ["star", "⭐"], ["clap", "👏"], ["party", "🎉"], ["ball", "⚾"],
+  ["cool", "😎"], ["kiss", "😘"], ["crown", "👑"], ["flower", "🌸"], ["rainbow", "🌈"],
+  ["hundred", "💯"], ["sparkle", "✨"], ["ghost", "👻"], ["cat", "🐱"], ["poop", "💩"],
+];
+const LIKE_KEY = "onchat-like-emo";
+function myLikeKind() {
+  let k = "heart";
+  try { k = localStorage.getItem(LIKE_KEY) || "heart"; } catch (e) { /* 괜찮음 */ }
+  return LIKE_EMOJI[k] ? k : "heart";
+}
+const LIKE_EMOJI = Object.fromEntries(LIKE_KINDS);
+let likeTarget = null;   // 지금 보고 있는 프로필 번호
+let likeDocs = [];       // [{ who, c: {heart: 3, ...}, at, nick }]
+let likePending = {};    // 아직 저장 안 한 내 공감 {heart: 5}
+let likePendingFor = null;
+let likeFlushTimer = null;
+let lastFly = 0;
+
+function likeCountsOf(x) {
+  if (x.c && typeof x.c === "object") return x.c;
+  return x.e && LIKE_EMOJI[x.e] ? { [x.e]: 1 } : {}; // 예전 방식(한 개만) 호환
+}
+function likeTotals() {
+  const t = {};
+  for (const x of likeDocs) for (const [k, n] of Object.entries(likeCountsOf(x))) if (LIKE_EMOJI[k]) t[k] = (t[k] || 0) + (Number(n) || 0);
+  return t;
+}
+function sumCounts(c) { return Object.values(c).reduce((a, b) => a + (Number(b) || 0), 0); }
+
+async function flushLikes() {
+  clearTimeout(likeFlushTimer);
+  likeFlushTimer = null;
+  const phone = likePendingFor;
+  const add = likePending;
+  likePending = {};
+  if (!phone || !myPhone || !Object.keys(add).length) return;
+  const c = {};
+  for (const [k, n] of Object.entries(add)) c[k] = increment(n);
+  try {
+    await setDoc(doc(db, "users", phone, "likes", myPhone), { c, at: Date.now(), nick: ((me && me.nickname) || "").slice(0, 12) }, { merge: true });
+  } catch (err) {
+    console.warn(err);
+    toast("공감을 저장하지 못했어요");
+  }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushLikes(); });
+
+async function loadLikes(user, isMe) {
+  if ($("like-picker")) $("like-picker").classList.add("hidden");
+  if (likePendingFor && likePendingFor !== user.phone) await flushLikes();
+  const phone = user.phone;
+  likeTarget = phone;
+  likeDocs = [];
+  renderLikes(isMe);
+  if (!phone || user.official) return;
+  try {
+    const snap = await getDocs(collection(db, "users", phone, "likes"));
+    if (likeTarget !== phone) return;
+    likeDocs = snap.docs.map((d) => ({ who: d.id, ...d.data() }));
+    // 아직 저장 안 된 내 공감도 더해서 보여 줌
+    if (likePendingFor === phone && Object.keys(likePending).length) {
+      let mine = likeDocs.find((x) => x.who === myPhone);
+      if (!mine) { mine = { who: myPhone, c: {} }; likeDocs.push(mine); }
+      mine.c = { ...likeCountsOf(mine) };
+      for (const [k, n] of Object.entries(likePending)) mine.c[k] = (mine.c[k] || 0) + n;
+    }
+    renderLikes(isMe);
+  } catch (err) {
+    console.warn(err);
+  }
+}
+
+function renderLikes(isMe) {
+  const user = profileShown;
+  const official = !user || user.official;
+  const totals = likeTotals();
+  const total = sumCounts(totals);
+  const chip = $("pv-likes");
+  chip.replaceChildren();
+  if (total > 0 && !official) {
+    const top = LIKE_KINDS.filter(([k]) => totals[k]).sort((a, b) => totals[b[0]] - totals[a[0]]);
+    for (const [k, e] of top.slice(0, 4)) chip.append(el("span", "", `${e} ${totals[k].toLocaleString()}`));
+    if (top.length > 4) chip.append(el("span", "", `+${top.length - 4}`));
+    if (isMe) chip.append(el("span", "", "›"));
+  }
+  chip.classList.toggle("hidden", official || total === 0);
+
+  const bar = $("pv-react");
+  const canReact = !official && !isMe && user && !blocked.has(user.phone);
+  const mineBox = $("pv-mine");
+  // 내 프로필: 받은 공감 + 누가 얼마나 눌렀는지 보기
+  mineBox.classList.toggle("hidden", !(isMe && !official));
+  if (isMe && !official) {
+    mineBox.replaceChildren(el("span", "", total ? `받은 공감 ${total.toLocaleString()}번` : "아직 받은 공감이 없어요"));
+    if (total) mineBox.append(el("b", "", "누가 눌렀는지 보기 ›"));
+  }
+  bar.classList.toggle("hidden", !canReact);
+  if (!canReact) return;
+  if (!$("like-main")) {
+    const main = el("button", "like-main");
+    main.id = "like-main";
+    main.type = "button";
+    main.append(el("span", "like-emo"), el("b"));
+    main.addEventListener("click", () => addLike(main.dataset.k));
+    const change = el("button", "like-change", "바꾸기 ▾");
+    change.id = "like-change";
+    change.type = "button";
+    change.addEventListener("click", () => $("like-picker").classList.toggle("hidden"));
+    const picker = el("div", "like-picker hidden");
+    picker.id = "like-picker";
+    picker.append(
+      ...LIKE_KINDS.map(([k, e]) => {
+        const b = el("button", "", e);
+        b.type = "button";
+        b.dataset.k = k;
+        b.addEventListener("click", () => {
+          try { localStorage.setItem(LIKE_KEY, k); } catch (err) { /* 괜찮음 */ }
+          picker.classList.add("hidden");
+          renderLikes(false);
+        });
+        return b;
+      })
+    );
+    const mine = el("div", "like-mine");
+    mine.id = "like-mine";
+    bar.replaceChildren(main, change, mine, picker);
+  }
+  const myDoc = likeDocs.find((x) => x.who === myPhone);
+  const myTotal = myDoc ? sumCounts(likeCountsOf(myDoc)) : 0;
+  $("like-mine").textContent = `내가 누른 횟수 ${myTotal.toLocaleString()}번`;
+  const k = myLikeKind();
+  const main = $("like-main");
+  main.dataset.k = k;
+  main.setAttribute("aria-label", "공감 " + LIKE_EMOJI[k]);
+  main.querySelector(".like-emo").textContent = LIKE_EMOJI[k];
+  const n = totals[k] || 0;
+  main.querySelector("b").textContent = n ? (n > 9999 ? Math.floor(n / 1000) + "k" : String(n)) : "";
+  for (const b of $("like-picker").children) b.classList.toggle("on", b.dataset.k === k);
+}
+
+function flyLike(e) {
+  const now = Date.now();
+  if (now - lastFly < 90) return; // 너무 빨리 누르면 날아가는 건 조금만
+  lastFly = now;
+  const layer = $("pv-float");
+  const s = el("span", "", e);
+  s.style.left = 15 + Math.random() * 70 + "%";
+  s.style.fontSize = 30 + Math.random() * 20 + "px";
+  layer.append(s);
+  setTimeout(() => s.remove(), 1500);
+}
+
+function addLike(kind) {
+  const user = profileShown;
+  if (!user || user.official || !myPhone || user.phone === myPhone || !LIKE_EMOJI[kind]) return;
+  if (likePendingFor !== user.phone) { flushLikes(); likePendingFor = user.phone; }
+  likePending[kind] = (likePending[kind] || 0) + 1;
+  let mine = likeDocs.find((x) => x.who === myPhone);
+  if (!mine) { mine = { who: myPhone, c: {}, nick: (me && me.nickname) || "" }; likeDocs.push(mine); }
+  mine.c = { ...likeCountsOf(mine) };
+  mine.c[kind] = (mine.c[kind] || 0) + 1;
+  mine.at = Date.now();
+  renderLikes(false);
+  flyLike(LIKE_EMOJI[kind]);
+  const btn = $("like-main");
+  if (btn) { btn.classList.remove("pop"); void btn.offsetWidth; btn.classList.add("pop"); }
+  if (!likeFlushTimer) likeFlushTimer = setTimeout(flushLikes, 1500);
+}
+
+function openLikesList() {
+  if (!profileIsMe || likeDocs.length === 0) return;
+  $("likes-title").textContent = "배경 공감";
+  const list = $("likes-list");
+  const sorted = [...likeDocs].sort((a, b) => sumCounts(likeCountsOf(b)) - sumCounts(likeCountsOf(a)));
+  list.replaceChildren(
+    ...sorted.map((x) => {
+      const u = userInfo.has(x.who) ? userOf(x.who) : { phone: x.who, nickname: x.nick || formatPhone(x.who), photo: "" };
+      const row = el("div", "pick-row");
+      const c = likeCountsOf(x);
+      const detail = LIKE_KINDS.filter(([k]) => c[k]).sort((a, b) => c[b[0]] - c[a[0]]).map(([k, e]) => `${e}${Number(c[k]).toLocaleString()}`).join(" ");
+      const name = el("div", "name");
+      name.append(u.nickname, el("div", "note", detail));
+      row.append(makeAvatar(u), name, el("span", "likes-total", `${sumCounts(c).toLocaleString()}번`));
+      return row;
+    })
+  );
+  openModal("likes-modal");
+}
+$("pv-likes").addEventListener("click", openLikesList);
+$("pv-mine").addEventListener("click", openLikesList);
+
+/* ================= 온챗 공식 채팅 (010-onchat) ================= */
+const OC_ID = "onchat";
+const OC_DEFAULT = { nickname: "온챗", statusMessage: "온챗 공식 채팅이에요 💬", photo: "", bg: "preset:logo", youtube: "https://www.youtube.com/@On-CHAT" };
+// 유튜브 주소만 허용 (이상한 링크 막기)
+function safeYoutube(url) {
+  const u = String(url || "").trim();
+  return /^https:\/\/(www\.|m\.)?youtube\.com\/[^\s"'<>]+$|^https:\/\/youtu\.be\/[^\s"'<>]+$/.test(u) ? u : "";
+}
+function openYoutube() {
+  const url = safeYoutube(ocUser().youtube) || OC_DEFAULT.youtube;
+  window.open(url, "_blank", "noopener");
+}
+let ocProfile = { ...OC_DEFAULT };
+let ocNotices = [];        // 공지 [{id, text, at}]
+let ocMeta = null;         // support/{내번호} (안 읽은 답장 수 등)
+let ocMsgs = [];           // 지금 열린 대화
+let ocInbox = [];          // 제작자: 문의 목록
+let ocMode = null;         // null(닫힘) | "user" | "inbox" | "thread" | "notice"
+let ocThread = null;       // 제작자가 보고 있는 사람 번호
+let ocStopMsgs = null;
+let ocStopInbox = null;
+
+function ocUser() {
+  return { ...OC_DEFAULT, ...ocProfile, phone: OC_ID, official: true };
+}
+function ocSeenKey() { return "onchat-oc-seen-" + myPhone; }
+function ocSeenAt() { try { return Number(localStorage.getItem(ocSeenKey()) || 0); } catch (e) { return 0; } }
+function ocNewNotices() {
+  const seen = ocSeenAt();
+  return ocNotices.filter((n) => n.at > seen).length;
+}
+function ocUnread() {
+  if (creatorMode) return ocInbox.reduce((s, t) => s + (t.creatorUnread || 0), 0);
+  return ocNewNotices() + ((ocMeta && ocMeta.userUnread) || 0);
+}
+
+function startOfficial(phone) {
+  const stops = [];
+  stops.push(onSnapshot(doc(db, "official", OC_ID), (snap) => {
+    ocProfile = snap.exists() ? { ...OC_DEFAULT, ...snap.data() } : { ...OC_DEFAULT };
+    shownVersion = (snap.exists() && typeof snap.data().appVersion === "string" && snap.data().appVersion.trim()) ? snap.data().appVersion.trim().slice(0, 20) : DEFAULT_SHOWN_VERSION;
+    renderShownVersion();
+    renderOcRow();
+    renderOcHead();
+  }, (err) => console.warn(err)));
+  stops.push(onSnapshot(query(collection(db, "notices"), orderBy("at"), limitToLast(30)), (snap) => {
+    const before = ocNotices.length ? ocNotices[ocNotices.length - 1].at : 0;
+    ocNotices = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const last = ocNotices[ocNotices.length - 1];
+    if (before && last && last.at > before && ocMode !== "user" && ocMode !== "notice") toast("📢 온챗 공지: " + String(last.text || "").slice(0, 30));
+    if (ocMode === "user" || ocMode === "notice") { markOcSeen(); renderOcList(); }
+    renderOcRow();
+  }, (err) => console.warn(err)));
+  let metaFirst = true;
+  stops.push(onSnapshot(doc(db, "support", phone), (snap) => {
+    const prev = metaFirst ? Infinity : (ocMeta && ocMeta.userUnread) || 0;
+    metaFirst = false;
+    ocMeta = snap.exists() ? snap.data() : null;
+    const now = (ocMeta && ocMeta.userUnread) || 0;
+    if (now > prev && ocMode !== "user" && ocMeta.lastFrom === OC_ID) toast("💬 온챗: " + String(ocMeta.lastText || "").slice(0, 30));
+    if (ocMode === "user" && now > 0) clearOcUnread("userUnread", phone);
+    renderOcRow();
+  }, (err) => console.warn(err)));
+  checkCreator(phone);
+  return () => {
+    stops.forEach((f) => f());
+    if (ocStopInbox) ocStopInbox();
+    if (reportsStop) { reportsStop(); reportsStop = null; reports = []; }
+    flushStats();
+    ocStopInbox = null;
+    closeOc();
+    creatorMode = false;
+    ocInbox = [];
+    ocNotices = [];
+    ocMeta = null;
+    $("creator-section").classList.add("hidden");
+    stopAutoClicker(true);
+  };
+}
+
+function startCreatorInbox() {
+  if (ocStopInbox) return;
+  let first = true;
+  ocStopInbox = onSnapshot(query(collection(db, "support"), orderBy("lastAt"), limitToLast(100)), (snap) => {
+    const prev = first ? Infinity : ocInbox.reduce((s, t) => s + (t.creatorUnread || 0), 0);
+    first = false;
+    const fresh = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).reverse();
+    const temp = ocMode === "thread" && !fresh.some((t) => t.phone === ocThread) ? ocInbox.filter((t) => t.phone === ocThread) : [];
+    ocInbox = [...temp, ...fresh];
+    const now = ocInbox.reduce((s, t) => s + (t.creatorUnread || 0), 0);
+    if (now > prev && ocMode !== "inbox" && ocMode !== "thread") toast("📮 온챗에 새 문의가 왔어요");
+    // 보고 있는 대화에 새 문의가 오면 바로 읽음
+    if (ocMode === "thread") {
+      const open = ocInbox.find((t) => t.phone === ocThread);
+      if (open && open.creatorUnread > 0) { open.creatorUnread = 0; clearOcUnread("creatorUnread", ocThread); }
+    }
+    if (ocMode === "inbox") renderOcList();
+    renderOcRow();
+  }, (err) => console.warn(err));
+}
+
+function renderOcRow() {
+  const row = $("oc-row");
+  if (!myPhone) { row.classList.add("hidden"); return; }
+  const q = ($("room-search").value || "").trim().toLowerCase();
+  const u = ocUser();
+  row.classList.toggle("hidden", !!q && !(u.nickname + " 온챗 onchat").toLowerCase().includes(q));
+  let lastText = u.statusMessage || "";
+  let lastAt = 0;
+  if (creatorMode) {
+    const t = ocInbox[0];
+    if (t) { lastText = `${t.nickname || formatPhone(t.phone)}: ${t.lastText || ""}`; lastAt = t.lastAt || 0; }
+    else lastText = "아직 문의가 없어요";
+  } else {
+    const n = ocNotices[ocNotices.length - 1];
+    if (n) { lastText = "📢 " + n.text; lastAt = n.at; }
+    if (ocMeta && ocMeta.lastAt > lastAt) { lastText = ocMeta.lastText || ""; lastAt = ocMeta.lastAt; }
+  }
+  const info = el("div", "info");
+  const name = el("div", "name");
+  name.append(u.nickname, el("span", "oc-check", "✓"));
+  info.append(name, el("div", "last", String(lastText).replace(/\s+/g, " ")));
+  const side = el("div", "side");
+  side.append(el("div", "time", lastAt ? formatListTime(lastAt) : ""));
+  const unread = ocUnread();
+  if (unread > 0) side.append(el("div", "badge", unread > 99 ? "99+" : String(unread)));
+  const av = makeAvatar(u);
+  av.addEventListener("click", (e) => { e.stopPropagation(); openProfile(ocUser(), false); });
+  row.replaceChildren(av, info, side);
+  row.onclick = () => openOc();
+}
+$("room-search").addEventListener("input", renderOcRow);
+
+function renderOcHead() {
+  const u = ocUser();
+  paintAvatar($("oc-head-avatar"), u);
+  if (!ocMode) return;
+  let title = u.nickname, sub = "010-onchat · 공식 채팅";
+  if (ocMode === "inbox") sub = "제작자 모드 · 문의함";
+  if (ocMode === "notice") { title = "📢 공지 보내기"; sub = "모든 사람에게 보여요"; }
+  if (ocMode === "thread") {
+    const t = ocInbox.find((x) => x.phone === ocThread);
+    title = (t && t.nickname) || formatPhone(ocThread);
+    sub = formatPhone(ocThread) + " · 온챗으로 답장해요";
+  }
+  $("oc-title").textContent = title;
+  $("oc-sub").textContent = sub;
+  $("oc-form").classList.toggle("hidden", ocMode === "inbox");
+  $("oc-text").placeholder = ocMode === "notice" ? "공지 내용 쓰기" : ocMode === "thread" ? "온챗으로 답장하기" : "온챗에 물어보기";
+}
+
+function markOcSeen() {
+  const last = ocNotices[ocNotices.length - 1];
+  if (!last) return;
+  try { localStorage.setItem(ocSeenKey(), String(Math.max(ocSeenAt(), last.at))); } catch (e) { /* 괜찮음 */ }
+}
+function clearOcUnread(field, phone) {
+  setDoc(doc(db, "support", phone), { [field]: 0 }, { merge: true }).catch((e) => console.warn(e));
+}
+
+function openOc() {
+  if (creatorMode) setOcMode("inbox");
+  else setOcMode("user");
+}
+function setOcMode(mode, phone) {
+  if (ocStopMsgs) { ocStopMsgs(); ocStopMsgs = null; }
+  ocMode = mode;
+  ocThread = phone || null;
+  ocMsgs = [];
+  $("oc-text").value = ""; // 다른 사람/공지로 잘못 보내지 않게 쓰던 글 비우기
+  $("oc-text").style.height = "";
+  $("oc-screen").classList.remove("hidden");
+  renderOcHead();
+  renderOcList();
+  const who = mode === "user" ? myPhone : mode === "thread" ? phone : null;
+  if (mode === "user" || mode === "notice") markOcSeen();
+  if (who) {
+    ocStopMsgs = onSnapshot(query(collection(db, "support", who, "messages"), orderBy("at"), limitToLast(200)), (snap) => {
+      ocMsgs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderOcList(true);
+    }, (err) => console.warn(err));
+    if (mode === "user" && ocMeta && ocMeta.userUnread) clearOcUnread("userUnread", myPhone);
+    if (mode === "thread") {
+      const t = ocInbox.find((x) => x.phone === phone);
+      if (t && t.creatorUnread) clearOcUnread("creatorUnread", phone);
+    }
+  }
+  renderOcRow();
+  if (mode !== "inbox") setTimeout(() => { const l = $("oc-list"); l.scrollTop = l.scrollHeight; }, 50);
+}
+function closeOc() {
+  if (ocStopMsgs) { ocStopMsgs(); ocStopMsgs = null; }
+  ocMode = null;
+  ocThread = null;
+  ocMsgs = [];
+  $("oc-screen").classList.add("hidden");
+  $("oc-form").reset();
+  renderOcRow();
+}
+$("oc-back").addEventListener("click", () => {
+  ocInbox = ocInbox.filter((t) => t.lastAt); // 보내지 않고 나온 새 대화는 목록에서 빼기
+  if (creatorMode && (ocMode === "thread" || ocMode === "notice")) setOcMode("inbox");
+  else closeOc();
+});
+$("oc-head-avatar").addEventListener("click", () => openProfile(ocUser(), false));
+
+function ocBubble(m, mine, opts = {}) {
+  const row = el("div", "msg first " + (mine ? "mine" : "other") + (opts.notice ? " oc-notice" : ""));
+  const body = el("div", "body");
+  if (!mine) {
+    const av = opts.avatarUser ? makeAvatar(opts.avatarUser) : makeAvatar(ocUser());
+    row.append(av);
+    body.append(el("div", "sender", opts.sender || ocUser().nickname));
+  }
+  const line = el("div", "line");
+  const b = el("div", "bubble");
+  if (opts.notice) b.append(el("span", "tag", "📢 공지"));
+  b.append(String(m.text || ""));
+  const meta = el("div", "meta");
+  meta.append(el("span", "", formatTime(m.at)));
+  line.append(b, meta);
+  body.append(line);
+  row.append(body);
+  if (opts.onLong) {
+    let t = null;
+    b.addEventListener("contextmenu", (e) => { e.preventDefault(); opts.onLong(); });
+    b.addEventListener("touchstart", () => { t = setTimeout(opts.onLong, 550); }, { passive: true });
+    b.addEventListener("touchend", () => clearTimeout(t));
+    b.addEventListener("touchmove", () => clearTimeout(t), { passive: true });
+  }
+  return row;
+}
+
+function renderOcList(keepBottom) {
+  const list = $("oc-list");
+  if (!ocMode) return;
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  const nodes = [];
+  if (ocMode === "inbox") {
+    const nr = el("div", "oc-inbox-row notice-row");
+    const nav = el("div", "avatar", "✏️");
+    const ni = el("div", "info");
+    ni.append(el("div", "name", "메시지 보내기"), el("div", "last", "모두에게(공지) 또는 한 명에게만"));
+    nr.append(nav, ni);
+    nr.addEventListener("click", openOcSend);
+    nodes.push(nr, el("div", "section-title", "받은 문의"));
+    if (ocInbox.length === 0) nodes.push(el("p", "oc-empty", "아직 온 문의가 없어요."));
+    for (const t of ocInbox) {
+      const r = el("div", "oc-inbox-row");
+      const u = userInfo.has(t.phone) ? userOf(t.phone) : { phone: t.phone, nickname: t.nickname || formatPhone(t.phone), photo: "" };
+      const info = el("div", "info");
+      info.append(el("div", "name", t.nickname || u.nickname), el("div", "last", (t.lastFrom === OC_ID ? "나: " : "") + (t.lastText || "")));
+      const side = el("div", "side");
+      side.append(el("div", "time", t.lastAt ? formatListTime(t.lastAt) : ""));
+      if (t.creatorUnread > 0) side.append(el("div", "badge", String(t.creatorUnread)));
+      r.append(makeAvatar(u), info, side);
+      r.addEventListener("click", () => setOcMode("thread", t.phone));
+      nodes.push(r);
+    }
+    list.replaceChildren(...nodes);
+    return;
+  }
+  if (ocMode === "notice") {
+    if (ocNotices.length === 0) nodes.push(el("p", "oc-empty", "아직 보낸 공지가 없어요.\n아래에 쓰면 모든 사람의 온챗 채팅에 보여요."));
+    for (const n of ocNotices) nodes.push(ocBubble(n, true, { onLong: () => deleteNotice(n) }));
+  } else if (ocMode === "user") {
+    const items = [
+      ...ocNotices.map((n) => ({ ...n, _notice: true })),
+      ...ocMsgs,
+    ].sort((a, b) => (a.at || 0) - (b.at || 0));
+    if (items.length === 0) nodes.push(el("p", "oc-empty", "안녕하세요! 온챗 공식 채팅이에요 👋\n궁금한 점이나 바라는 기능을 보내 주세요."));
+    for (const m of items) {
+      if (m._notice) nodes.push(ocBubble(m, false, { notice: true }));
+      else nodes.push(ocBubble(m, m.from !== OC_ID));
+    }
+  } else if (ocMode === "thread") {
+    const t = ocInbox.find((x) => x.phone === ocThread);
+    const u = userInfo.has(ocThread) ? userOf(ocThread) : { phone: ocThread, nickname: (t && t.nickname) || formatPhone(ocThread), photo: "" };
+    if (ocMsgs.length === 0) nodes.push(el("p", "oc-empty", `${u.nickname}님에게만 보이는 메시지를 보내요.\n아래에 쓰면 온챗 이름으로 보내져요.`));
+    for (const m of ocMsgs) {
+      if (m.from === OC_ID) nodes.push(ocBubble(m, true));
+      else nodes.push(ocBubble(m, false, { avatarUser: u, sender: u.nickname }));
+    }
+  }
+  list.replaceChildren(...nodes);
+  if (keepBottom || atBottom) list.scrollTop = list.scrollHeight;
+}
+
+async function deleteNotice(n) {
+  if (!creatorMode || !confirm("이 공지를 지울까요?")) return;
+  try { await deleteDoc(doc(db, "notices", n.id)); toast("공지를 지웠어요"); } catch (err) { console.warn(err); toast("지우지 못했어요"); }
+}
+
+$("oc-text").addEventListener("input", (e) => {
+  const t = e.target;
+  t.style.height = "";
+  t.style.height = Math.min(t.scrollHeight, 110) + "px";
+});
+$("oc-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !phoneKeyboard()) {
+    e.preventDefault();
+    $("oc-form").requestSubmit();
+  }
+});
+$("oc-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("oc-text").value.trim().slice(0, 2000);
+  if (!text || !myPhone || !ocMode) return;
+  $("oc-text").value = "";
+  $("oc-text").style.height = "";
+  const at = Date.now();
+  try {
+    if (ocMode === "notice") {
+      if (!creatorMode) return;
+      await setDoc(doc(collection(db, "notices")), { text, at });
+    } else if (ocMode === "user") {
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, "support", myPhone, "messages")), { from: myPhone, text, at });
+      batch.set(doc(db, "support", myPhone), {
+        phone: myPhone, nickname: ((me && me.nickname) || "").slice(0, 12),
+        lastText: text.slice(0, 100), lastAt: at, lastFrom: myPhone, creatorUnread: increment(1),
+      }, { merge: true });
+      await batch.commit();
+    } else if (ocMode === "thread" && creatorMode) {
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, "support", ocThread, "messages")), { from: OC_ID, text, at });
+      const t = ocInbox.find((x) => x.phone === ocThread);
+      const extra = { phone: ocThread };
+      if (t && t.nickname) extra.nickname = String(t.nickname).slice(0, 12);
+      batch.set(doc(db, "support", ocThread), {
+        ...extra, lastText: text.slice(0, 100), lastAt: at, lastFrom: OC_ID, userUnread: increment(1), creatorUnread: 0,
+      }, { merge: true });
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn(err);
+    $("oc-text").value = text;
+    toast(navigator.onLine === false ? "📶 인터넷이 없어서 못 보냈어요" : "보내지 못했어요");
+  }
+});
+
+
+/* ---------- 온챗팀으로 보내기: 모두에게 / 한 명에게만 (제작자) ---------- */
+function setOcsTab(one) {
+  $("ocs-all").classList.toggle("on", !one);
+  $("ocs-one").classList.toggle("on", one);
+  $("ocs-all-box").classList.toggle("hidden", one);
+  $("ocs-one-box").classList.toggle("hidden", !one);
+  if (one) setTimeout(() => $("ocs-nick").focus(), 50);
+}
+function openOcSend() {
+  if (!creatorMode) return;
+  $("ocs-nick").value = "";
+  $("ocs-results").replaceChildren();
+  setOcsTab(false);
+  openModal("oc-send-modal");
+}
+$("ocs-all").addEventListener("click", () => setOcsTab(false));
+$("ocs-one").addEventListener("click", () => setOcsTab(true));
+$("ocs-go-notice").addEventListener("click", () => { closeModal("oc-send-modal"); setOcMode("notice"); });
+$("ocs-one-box").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nick = $("ocs-nick").value.trim();
+  const box = $("ocs-results");
+  if (!nick) return $("ocs-nick").focus();
+  box.replaceChildren(el("p", "oc-help", "찾는 중..."));
+  try {
+    const snap = await getDocs(query(collection(db, "users"), where("nickname", "==", nick), limit(20)));
+    const found = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter((u) => u.uid);
+    if (found.length === 0) {
+      box.replaceChildren(el("p", "oc-help", `'${nick}' 닉네임을 쓰는 사람이 없어요. (띄어쓰기·대소문자까지 똑같이)`));
+      return;
+    }
+    box.replaceChildren(
+      ...found.map((u) => {
+        const row = el("div", "pick-row");
+        const name = el("div", "name");
+        name.append(u.nickname, el("div", "note", formatPhone(u.phone)));
+        row.append(makeAvatar(u), name, el("span", "setting-value", "›"));
+        row.addEventListener("click", async () => {
+          closeModal("oc-send-modal");
+          // 처음 보내는 사람이면 목록에 이름이 보이도록 기본 정보만 만들어 둠
+          if (!ocInbox.some((t) => t.phone === u.phone)) {
+            ocInbox = [{ phone: u.phone, nickname: u.nickname }, ...ocInbox];
+          }
+          setOcMode("thread", u.phone);
+        });
+        return row;
+      })
+    );
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "찾지 못했어요. Firestore 규칙을 확인해 주세요."));
+  }
+});
+
+
+/* ---------- 선물 이모티콘 ---------- */
+// gifts/{번호} = { packs: { yagu: true } } — 제작자만 씀
+let giftPacks = {};
+function ownsPack(id) {
+  return !!(creatorMode || giftPacks[id]);
+}
+function renderGiftTabs() {
+  for (const [id, pack] of Object.entries(EMOTICONS)) {
+    if (!pack.gift) continue;
+    const tab = $("emo-tab-" + id);
+    if (tab) tab.classList.toggle("hidden", !ownsPack(id));
+  }
+  if (!$("emo-panel").classList.contains("hidden")) renderEmoGrid();
+}
+function startGifts(phone) {
+  let first = true;
+  const stop = onSnapshot(doc(db, "gifts", phone), (snap) => {
+    const next = (snap.exists() && snap.data().packs) || {};
+    if (!first) {
+      for (const id of Object.keys(next)) {
+        if (next[id] && !giftPacks[id] && EMOTICONS[id]) toast(`🎁 ${EMOTICONS[id].name} 이모티콘을 선물받았어요!`);
+      }
+    }
+    first = false;
+    giftPacks = next;
+    renderGiftTabs();
+  }, (err) => console.warn(err));
+  return () => { stop(); giftPacks = {}; renderGiftTabs(); };
+}
+
+function openGift() {
+  if (!creatorMode) return;
+  const prev = $("gift-preview");
+  if (!prev.childElementCount) prev.replaceChildren(...Object.keys(EMOTICONS.yagu.items).slice(0, 8).map((k) => emoticonImg("yagu/" + k)));
+  $("gift-nick").value = "";
+  $("gift-results").replaceChildren();
+  openModal("gift-modal");
+  setTimeout(() => $("gift-nick").focus(), 80);
+}
+$("gift-row").addEventListener("click", openGift);
+
+async function setGift(u, on, row) {
+  try {
+    const at = Date.now();
+    const batch = writeBatch(db);
+    batch.set(doc(db, "gifts", u.phone), { packs: { yagu: on }, at }, { merge: true });
+    if (on) {
+      const text = `🎁 ${u.nickname}님에게 ⚾ 볼리 이모티콘을 선물했어요! 채팅에서 이모티콘 버튼을 눌러 보세요.`;
+      batch.set(doc(collection(db, "support", u.phone, "messages")), { from: OC_ID, text, at });
+      batch.set(doc(db, "support", u.phone), {
+        phone: u.phone, nickname: String(u.nickname || "").slice(0, 12),
+        lastText: text.slice(0, 100), lastAt: at, lastFrom: OC_ID, userUnread: increment(1),
+      }, { merge: true });
+    }
+    await batch.commit();
+    toast(on ? `🎁 ${u.nickname}님에게 선물했어요` : "선물을 취소했어요");
+    renderGiftRow(row, u, on);
+  } catch (err) {
+    console.warn(err);
+    toast("선물하지 못했어요 (Firestore 규칙 확인)");
+  }
+}
+function renderGiftRow(row, u, has) {
+  const name = el("div", "name");
+  name.append(u.nickname, el("div", "note", formatPhone(u.phone)));
+  const side = [];
+  if (u.phone === myPhone) side.push(el("span", "gift-got", "제작자 (이미 있음)"));
+  else if (has) {
+    side.push(el("span", "gift-got", "받음 ✓"));
+    const undo = el("button", "btn sm ghost", "취소");
+    undo.type = "button";
+    undo.addEventListener("click", () => { if (confirm(`${u.nickname}님의 선물을 취소할까요?`)) setGift(u, false, row); });
+    side.push(undo);
+  } else {
+    const give = el("button", "btn sm", "🎁 선물하기");
+    give.type = "button";
+    give.addEventListener("click", () => setGift(u, true, row));
+    side.push(give);
+  }
+  row.replaceChildren(makeAvatar(u), name, ...side);
+}
+$("gift-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nick = $("gift-nick").value.trim();
+  const box = $("gift-results");
+  if (!nick) return $("gift-nick").focus();
+  box.replaceChildren(el("p", "oc-help", "찾는 중..."));
+  try {
+    const snap = await getDocs(query(collection(db, "users"), where("nickname", "==", nick), limit(20)));
+    const found = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter((u) => u.uid);
+    if (!found.length) {
+      box.replaceChildren(el("p", "oc-help", `'${nick}' 닉네임을 쓰는 사람이 없어요. (띄어쓰기까지 똑같이)`));
+      return;
+    }
+    const rows = await Promise.all(found.map(async (u) => {
+      let has = false;
+      try {
+        const g = await getDoc(doc(db, "gifts", u.phone));
+        has = !!(g.exists() && g.data().packs && g.data().packs.yagu);
+      } catch (err) { console.warn(err); }
+      const row = el("div", "pick-row");
+      renderGiftRow(row, u, has);
+      return row;
+    }));
+    box.replaceChildren(...rows);
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "찾지 못했어요. Firestore 규칙을 확인해 주세요."));
+  }
+});
+
+
+/* ---------- 가입자 목록 (제작자) ---------- */
+let membersAll = [];
+function tsMillis(t) {
+  if (!t) return 0;
+  if (typeof t === "number") return t;
+  if (typeof t.toMillis === "function") return t.toMillis();
+  if (t.seconds) return t.seconds * 1000;
+  return 0;
+}
+function renderMembers() {
+  const q = ($("members-search").value || "").trim().toLowerCase().replace(/-/g, "");
+  const list = q ? membersAll.filter((u) => (u.nickname || "").toLowerCase().includes(q) || u.phone.includes(q)) : membersAll;
+  $("members-title").textContent = `가입자 목록 (${membersAll.length.toLocaleString()}명)`;
+  if (!list.length) {
+    $("members-list").replaceChildren(el("p", "oc-help", q ? "찾는 사람이 없어요." : "아직 가입한 사람이 없어요."));
+    return;
+  }
+  $("members-list").replaceChildren(
+    ...list.map((u) => {
+      const row = el("div", "pick-row");
+      const name = el("div", "name");
+      name.append((u.nickname || "(이름 없음)") + (u.phone === myPhone ? " (나)" : ""), el("div", "note", formatPhone(u.phone)));
+      const t = tsMillis(u.createdAt);
+      row.append(makeAvatar(u), name, el("span", "member-date", t ? new Date(t).toLocaleDateString("ko-KR", { year: "2-digit", month: "numeric", day: "numeric" }) + " 가입" : ""));
+      row.addEventListener("click", () => { closeModal("members-modal"); openProfile(u, u.phone === myPhone); });
+      return row;
+    })
+  );
+}
+async function openMembers() {
+  if (!creatorMode) return;
+  $("members-search").value = "";
+  $("members-list").replaceChildren(el("p", "oc-help", "불러오는 중..."));
+  openModal("members-modal");
+  try {
+    const snap = await getDocs(query(collection(db, "users"), limit(2000)));
+    membersAll = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter((u) => u.uid)
+      .sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+    renderMembers();
+  } catch (err) {
+    console.warn(err);
+    $("members-list").replaceChildren(el("p", "oc-help", "불러오지 못했어요. Firestore 규칙을 확인해 주세요."));
+  }
+}
+$("members-row").addEventListener("click", openMembers);
+$("members-search").addEventListener("input", renderMembers);
+
+/* ---------- 회원 탈퇴 ---------- */
+$("delete-acc-btn").addEventListener("click", () => {
+  $("delete-acc-form").reset();
+  $("del-msg").textContent = "";
+  openModal("delete-acc-modal");
+});
+$("delete-acc-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const user = auth.currentUser;
+  const phone = myPhone;
+  const msg = $("del-msg");
+  if (!user || !phone) return;
+  if (!$("del-agree").checked) { msg.textContent = "'위 내용을 확인했어요'를 체크해 주세요."; return; }
+  if (!confirm("정말 탈퇴할까요? 되돌릴 수 없어요.")) return;
+  const btn = $("del-go");
+  btn.disabled = true;
+  btn.textContent = "탈퇴하는 중...";
+  msg.textContent = "";
+  try {
+    // 1) 본인 확인
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, $("del-pw").value));
+    // 2) 모든 채팅방에서 나가기
+    const name = nameOf(phone);
+    const now = Date.now();
+    for (const room of rooms.slice()) {
+      try {
+        const batch = writeBatch(db);
+        const text = `${name}님이 탈퇴했습니다.`;
+        batch.update(doc(db, "rooms", room.id), { members: arrayRemove(phone), lastMessage: text, lastAt: now, lastSender: phone });
+        addSystemMessage(batch, room.id, text, now);
+        await batch.commit();
+      } catch (err) { console.warn("방 나가기 실패", room.id, err); }
+    }
+    // 3) 친구 / 차단 / 받은 공감 지우기
+    for (const sub of ["friends", "blocked", "likes", "visits"]) {
+      try {
+        const snap = await getDocs(collection(db, "users", phone, sub));
+        for (const d of snap.docs) await deleteDoc(d.ref).catch(() => {});
+      } catch (err) { console.warn(sub, err); }
+    }
+    // 4) 프로필 + 계정 연결 지우기
+    const batch = writeBatch(db);
+    batch.delete(doc(db, "users", phone));
+    batch.delete(doc(db, "accounts", user.uid));
+    await batch.commit();
+    // 5) 알림 끄기, 이 기기 기록 지우기
+    if (pushOn()) { await unsubscribePush().catch(() => {}); writePref("onchat-push", false); }
+    try {
+      for (const k of Object.keys(localStorage)) if (k.includes(phone) || k === "onchat-lock") localStorage.removeItem(k);
+    } catch (err) { /* 괜찮음 */ }
+    // 6) 로그인 계정 삭제
+    await deleteUser(user);
+    closeModal("delete-acc-modal");
+    cleanupSession();
+    showWelcome();
+    alert("탈퇴했어요. 그동안 온챗을 써 줘서 고마워요 🙏");
+  } catch (err) {
+    console.warn(err);
+    msg.textContent = pwError(err).replace("바꾸지 못했어요", "탈퇴하지 못했어요");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "탈퇴하기";
+  }
+});
+
+
+/* ================= 음성 메시지 ================= */
+const VOICE_MAX_SEC = 60;
+let rec = null; // { recorder, stream, chunks, start, timer, room, cancelled }
+let voicePlaying = null; // { audio, node, id }
+
+function voiceMime() {
+  if (typeof MediaRecorder === "undefined") return null;
+  for (const t of ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"]) {
+    try { if (MediaRecorder.isTypeSupported(t)) return t; } catch (e) { /* 다음 */ }
+  }
+  return "";
+}
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+function showRecBar(on) {
+  $("rec-bar").classList.toggle("hidden", !on);
+  $("chat-form").classList.toggle("hidden", on);
+  if (on) $("emo-panel").classList.add("hidden");
+}
+async function startVoice() {
+  if (!currentRoom || $("chat-text").disabled || rec) return;
+  const mime = voiceMime();
+  if (mime === null || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast("이 브라우저는 녹음을 못 해요");
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (err) {
+    console.warn(err);
+    toast("🎤 마이크 허용이 필요해요. 폰 설정에서 마이크를 허용해 주세요");
+    return;
+  }
+  const opts = { audioBitsPerSecond: 24000 };
+  if (mime) opts.mimeType = mime;
+  let recorder;
+  try { recorder = new MediaRecorder(stream, opts); } catch (e) { recorder = new MediaRecorder(stream); }
+  rec = { recorder, stream, chunks: [], start: Date.now(), room: currentRoom, cancelled: false };
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size) rec && rec.chunks.push(e.data); };
+  recorder.onstop = finishVoice;
+  recorder.start(250);
+  $("rec-time").textContent = "0:00";
+  rec.timer = setInterval(() => {
+    if (!rec) return;
+    const sec = (Date.now() - rec.start) / 1000;
+    $("rec-time").textContent = fmtDur(Math.floor(sec));
+    if (sec >= VOICE_MAX_SEC) stopVoice(false);
+  }, 200);
+  showRecBar(true);
+  if (navigator.vibrate) try { navigator.vibrate(20); } catch (e) { /* 괜찮음 */ }
+}
+function stopVoice(cancel) {
+  if (!rec) return;
+  rec.cancelled = !!cancel;
+  rec.dur = Math.min(VOICE_MAX_SEC, (Date.now() - rec.start) / 1000);
+  clearInterval(rec.timer);
+  try { if (rec.recorder.state !== "inactive") rec.recorder.stop(); else finishVoice(); } catch (e) { finishVoice(); }
+}
+async function finishVoice() {
+  const r = rec;
+  rec = null;
+  showRecBar(false);
+  if (!r) return;
+  try { r.stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* 괜찮음 */ }
+  if (r.cancelled) return;
+  if ((r.dur || 0) < 0.8) { toast("너무 짧아요. 조금 더 길게 녹음해 주세요"); return; }
+  const type = (r.recorder.mimeType || r.chunks[0]?.type || "audio/webm").split(";")[0];
+  const blob = new Blob(r.chunks, { type });
+  if (blob.size > 650000) { toast("음성이 너무 커요. 조금 짧게 녹음해 주세요"); return; }
+  const audio = await new Promise((res) => {
+    const fr = new FileReader();
+    fr.onload = () => res(String(fr.result || ""));
+    fr.onerror = () => res("");
+    fr.readAsDataURL(blob);
+  });
+  if (!safeAudio(audio)) { toast("녹음을 저장하지 못했어요"); return; }
+  const dur = Math.max(1, Math.round(r.dur));
+  const room = rooms.find((x) => x.id === r.room.id) || r.room;
+  const item = { type: "voice", audio, dur, text: "" };
+  if (replyTo && replyTo.roomId === room.id) { item.reply = { id: replyTo.id, sender: replyTo.sender, text: replyTo.text }; setReply(null); }
+  sendItems([item], `🎤 음성 메시지 (${fmtDur(dur)})`, null, room);
+}
+// 앱이 만든 음성(data:audio/...;base64,...)만 재생
+function safeAudio(src) {
+  return typeof src === "string" && /^data:audio\/(webm|mp4|ogg|mpeg|aac|x-m4a)(;codecs=[a-z0-9.]+)?;base64,[A-Za-z0-9+/=]+$/.test(src) ? src : "";
+}
+$("voice-btn").addEventListener("click", startVoice);
+$("rec-cancel").addEventListener("click", () => stopVoice(true));
+$("rec-send").addEventListener("click", () => stopVoice(false));
+
+function voiceBubble(m) {
+  const wrap = el("div", "bubble voice");
+  const play = el("button", "voice-play", "▶");
+  play.type = "button";
+  play.setAttribute("aria-label", "음성 재생");
+  const bars = el("div", "voice-bars");
+  // 메시지마다 모양이 다른 파형 (진짜 소리 모양은 아님)
+  let h = 0;
+  for (const ch of String(m.id || "v")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const N = 22;
+  for (let i = 0; i < N; i++) {
+    h = (h * 1103515245 + 12345) >>> 0;
+    const bar = el("i");
+    bar.style.height = 25 + ((h >>> 16) % 75) + "%";
+    bars.append(bar);
+  }
+  const dur = el("span", "voice-dur", fmtDur(m.dur || 0));
+  wrap.append(play, bars, dur);
+  const src = safeAudio(m.audio);
+  play.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!src) { toast("재생할 수 없는 음성이에요"); return; }
+    if (voicePlaying && voicePlaying.id === m.id) { stopVoicePlay(); return; }
+    stopVoicePlay();
+    const audio = new Audio(src);
+    voicePlaying = { audio, play, bars, dur, id: m.id, total: m.dur || 0 };
+    play.textContent = "❚❚";
+    audio.addEventListener("timeupdate", () => {
+      if (!voicePlaying || voicePlaying.audio !== audio) return; // 멈춘 뒤 늦게 온 소식은 무시
+      const t = audio.currentTime;
+      const total = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (m.dur || 1);
+      const on = Math.round((t / total) * N);
+      [...bars.children].forEach((b, i) => b.classList.toggle("on", i < on));
+      dur.textContent = fmtDur(t);
+    });
+    audio.addEventListener("ended", stopVoicePlay);
+    audio.addEventListener("error", () => { toast("이 폰에서는 이 음성을 재생할 수 없어요"); stopVoicePlay(); });
+    audio.play().catch(() => { toast("재생하지 못했어요"); stopVoicePlay(); });
+  });
+  return wrap;
+}
+function stopVoicePlay() {
+  const v = voicePlaying;
+  voicePlaying = null;
+  if (!v) return;
+  try { v.audio.pause(); } catch (e) { /* 괜찮음 */ }
+  v.play.textContent = "▶";
+  [...v.bars.children].forEach((b) => b.classList.remove("on"));
+  v.dur.textContent = fmtDur(v.total);
+}
+
+/* ================= 채팅방 상단 고정 / 알림 끄기 ================= */
+function isPinned(room) { return !!(room && room.pinned && room.pinned[myPhone]); }
+function isMuted(room) { return !!(room && room.muted && room.muted[myPhone]); }
+function renderRoomMenuToggles(room) {
+  $("menu-pin").textContent = isPinned(room) ? "📌 상단 고정 해제" : "📌 채팅방 상단 고정";
+  $("menu-mute").textContent = isMuted(room) ? "🔔 이 방 알림 켜기" : "🔕 이 방 알림 끄기";
+  const n = schedOf(room.id).length;
+  $("menu-schedule").textContent = n ? `⏰ 예약 메시지 (${n}개)` : "⏰ 예약 메시지";
+}
+async function toggleRoomPref(field) {
+  const room = currentRoom;
+  if (!room) return;
+  const on = field === "pinned" ? !isPinned(room) : !isMuted(room);
+  const value = field === "pinned" ? (on ? Date.now() : 0) : on;
+  // 화면 먼저 바꾸고 저장
+  room[field] = { ...(room[field] || {}), [myPhone]: value };
+  renderRoomMenuToggles(room);
+  renderRooms();
+  try {
+    await updateDoc(doc(db, "rooms", room.id), { [`${field}.${myPhone}`]: value });
+    toast(field === "pinned" ? (on ? "📌 맨 위에 고정했어요" : "고정을 풀었어요") : (on ? "🔕 이 방 알림을 껐어요" : "🔔 이 방 알림을 켰어요"));
+  } catch (err) {
+    console.warn(err);
+    toast("바꾸지 못했어요 (Firestore 규칙 확인)");
+  }
+}
+$("menu-pin").addEventListener("click", () => toggleRoomPref("pinned"));
+$("menu-mute").addEventListener("click", () => toggleRoomPref("muted"));
+
+/* ================= 사진 모아보기 ================= */
+$("menu-album").addEventListener("click", async () => {
+  const room = currentRoom;
+  if (!room) return;
+  closeModal("room-menu");
+  const grid = $("album-grid");
+  $("album-title").textContent = "사진";
+  grid.replaceChildren(el("p", "oc-help", "사진을 모으는 중..."));
+  openModal("album-modal");
+  try {
+    const snap = await getDocs(messagesQuery(room.id, myJoinOf(room), limitToLast(600)));
+    const photos = toMessages(snap)
+      .filter((m) => m.type === "image" && !m.deleted && safeImage(m.image) && !(m.hiddenFor && m.hiddenFor.includes(myPhone)))
+      .sort((a, b) => b.clientAt - a.clientAt);
+    $("album-title").textContent = `사진 ${photos.length}장`;
+    if (!photos.length) { grid.replaceChildren(el("p", "oc-help", "아직 주고받은 사진이 없어요.")); return; }
+    const nodes = [];
+    let lastDay = "";
+    for (const m of photos) {
+      const day = new Date(m.clientAt).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+      if (day !== lastDay) { nodes.push(el("div", "album-date", day)); lastDay = day; }
+      const img = el("img");
+      img.src = safeImage(m.image);
+      img.alt = "사진";
+      img.loading = "lazy";
+      img.addEventListener("click", () => openViewer(safeImage(m.image)));
+      nodes.push(img);
+    }
+    grid.replaceChildren(...nodes);
+  } catch (err) {
+    console.warn(err);
+    grid.replaceChildren(el("p", "oc-help", "사진을 불러오지 못했어요."));
+  }
+});
+
+/* ================= 예약 메시지 (이 폰에서 보냄) ================= */
+function schedKey() { return "onchat-sched-" + myPhone; }
+function schedAll() {
+  try { const v = JSON.parse(localStorage.getItem(schedKey()) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+function schedSave(list) {
+  try { localStorage.setItem(schedKey(), JSON.stringify(list)); } catch (e) { toast("저장 공간이 부족해요"); }
+}
+function schedOf(roomId) { return schedAll().filter((x) => x.roomId === roomId).sort((a, b) => a.at - b.at); }
+function fmtWhen(t) {
+  return new Date(t).toLocaleString("ko-KR", { month: "numeric", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
+}
+function localInputValue(t) {
+  const d = new Date(t - new Date().getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+}
+function renderSchedBar() {
+  const bar = $("sched-bar");
+  const list = currentRoom ? schedOf(currentRoom.id) : [];
+  bar.classList.toggle("hidden", list.length === 0);
+  if (list.length) bar.textContent = `⏰ 예약 ${list.length}개 · 다음: ${fmtWhen(list[0].at)}`;
+}
+function renderSchedList() {
+  const box = $("sched-list");
+  const list = currentRoom ? schedOf(currentRoom.id) : [];
+  if (!list.length) { box.replaceChildren(el("p", "oc-help", "예약한 메시지가 없어요.")); return; }
+  box.replaceChildren(
+    ...list.map((x) => {
+      const row = el("div", "pick-row sched-item");
+      const name = el("div", "name");
+      name.append(x.text, el("div", "note", "⏰ " + fmtWhen(x.at)));
+      const del = el("button", "btn sm ghost", "취소");
+      del.type = "button";
+      del.addEventListener("click", () => {
+        schedSave(schedAll().filter((y) => y.id !== x.id));
+        renderSchedList(); renderSchedBar();
+        toast("예약을 취소했어요");
+      });
+      row.append(name, del);
+      return row;
+    })
+  );
+}
+function openSched() {
+  if (!currentRoom) return;
+  closeModal("room-menu");
+  $("sched-form").reset();
+  const soon = Date.now() + 10 * 60000;
+  $("sched-at").value = localInputValue(soon);
+  $("sched-at").min = localInputValue(Date.now() + 60000);
+  renderSchedList();
+  openModal("sched-modal");
+}
+$("menu-schedule").addEventListener("click", openSched);
+$("sched-bar").addEventListener("click", openSched);
+$("sched-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!currentRoom) return;
+  const text = $("sched-text").value.trim().slice(0, 2000);
+  const at = new Date($("sched-at").value).getTime();
+  if (!text) return toast("보낼 메시지를 써 주세요");
+  if (!at || isNaN(at)) return toast("보낼 시간을 골라 주세요");
+  if (at < Date.now() + 30000) return toast("지금보다 나중 시간으로 골라 주세요");
+  if (at > Date.now() + 366 * 86400000) return toast("1년 안으로 골라 주세요");
+  const list = schedAll();
+  list.push({ id: "s" + Date.now() + Math.random().toString(36).slice(2, 6), roomId: currentRoom.id, text, at });
+  schedSave(list);
+  $("sched-text").value = "";
+  renderSchedList(); renderSchedBar();
+  toast(`⏰ ${fmtWhen(at)}에 보낼게요`);
+});
+let schedBusy = false;
+async function runScheduled() {
+  if (schedBusy || !myPhone || !roomsLoaded) return;
+  const due = schedAll().filter((x) => x.at <= Date.now());
+  if (!due.length) return;
+  schedBusy = true;
+  try {
+    // 먼저 목록에서 빼고 보냄 (두 번 보내지 않게). 못 보내면 "못 보낸 메시지"로 남아 자동 재전송
+    const ids = new Set(due.map((x) => x.id));
+    schedSave(schedAll().filter((x) => !ids.has(x.id)));
+    for (const x of due) {
+      const room = allRooms.find((r) => r.id === x.roomId);
+      if (!room || !room.members.includes(myPhone)) continue;
+      const late = Date.now() - x.at > 120000;
+      await sendItems([{ type: "text", text: x.text }], x.text, null, room);
+      toast(late ? "⏰ 예약 시간이 지나서 방금 보냈어요" : "⏰ 예약 메시지를 보냈어요");
+    }
+  } finally {
+    schedBusy = false;
+    renderSchedBar();
+  }
+}
+setInterval(runScheduled, 15000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(runScheduled, 1500); });
+
+/* ================= 업데이트 소식 ================= */
+const NEWS = {
+  id: "2026.11.28c",
+  title: "🎉 온챗이 업데이트됐어요!",
+  items: [
+    "🎂 <b>생일 알림</b> — 프로필 편집에서 생일을 넣으면 친구들에게 알려져요. 친구 생일엔 친구 탭 위에 보여요",
+    "👀 <b>방문자 수</b> — 내 프로필을 오늘 몇 명이 봤는지 숫자로 보여요 (누가 봤는지는 안 보여요)",
+    "❤️ <b>메시지 공감</b> — 메시지를 꾹 누르면 ❤️👍😆😮😢🔥로 공감해요",
+    "📊 <b>투표</b> · 🎨 <b>채팅방 배경</b> — 채팅방 메뉴(≡)에서 만들고 바꿔요",
+  ],
+};
+const NEWS_KEY = "onchat-news-seen";
+function openNews(markSeen) {
+  $("news-title").textContent = NEWS.title;
+  const body = $("news-body");
+  const ver = el("div", "news-ver", "OnChat " + shownVersion);
+  const ul = el("ul");
+  for (const html of NEWS.items) {
+    const li = el("li");
+    li.innerHTML = html; // 앱에 직접 쓴 글만 (사용자 입력 아님)
+    ul.append(li);
+  }
+  body.replaceChildren(ver, ul);
+  openModal("news-modal");
+  if (markSeen) try { localStorage.setItem(NEWS_KEY, NEWS.id); } catch (e) { /* 괜찮음 */ }
+}
+$("news-ok").addEventListener("click", () => closeModal("news-modal"));
+$("news-row").addEventListener("click", () => openNews(true));
+function maybeShowNews() {
+  setTimeout(() => {
+    if (!myPhone) return;
+    let seen = null;
+    try { seen = localStorage.getItem(NEWS_KEY); } catch (e) { return; }
+    if (seen === NEWS.id) return;
+    // 방금 처음 가입한 사람에겐 안 보여 줌 (전부 새로운 거니까)
+    if (!me) return; // 내 프로필을 아직 못 불러왔으면 다음에
+    const created = tsMillis(me.createdAt);
+    if (!seen && created && Date.now() - created < 6 * 3600000) {
+      try { localStorage.setItem(NEWS_KEY, NEWS.id); } catch (e) { /* 괜찮음 */ }
+      return;
+    }
+    if (document.querySelector(".overlay:not(.hidden)")) return; // 다른 창이 떠 있으면 다음에
+    openNews(true);
+  }, 2200);
+}
+
+
+/* ================= 사용 통계 (대시보드용) ================= */
+// 메시지를 보낼 때마다 바로 쓰지 않고 모았다가 1분마다 한 번에 (무료 쓰기 횟수 아끼기)
+function dayKey(t = Date.now()) {
+  const d = new Date(t);
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+}
+let statPending = null;
+let statTimer = null;
+function statBump(items) {
+  if (!myPhone) return;
+  if (!statPending) statPending = { day: dayKey(), msgs: 0, kinds: {}, emos: {} };
+  for (const it of items) {
+    statPending.msgs++;
+    const k = ["text", "image", "voice", "emoticon"].includes(it.type) ? it.type : "text";
+    statPending.kinds[k] = (statPending.kinds[k] || 0) + 1;
+    if (it.type === "emoticon" && typeof it.emo === "string" && /^[a-z]+\/[a-z]+$/.test(it.emo)) {
+      const ek = it.emo.replace("/", "__");
+      statPending.emos[ek] = (statPending.emos[ek] || 0) + 1;
+    }
+  }
+  if (!statTimer) statTimer = setTimeout(flushStats, 60000);
+}
+async function flushStats() {
+  clearTimeout(statTimer);
+  statTimer = null;
+  const p = statPending;
+  statPending = null;
+  if (!p || !p.msgs || !myPhone) return;
+  const data = { day: p.day, msgs: increment(p.msgs), kinds: {}, emos: {} };
+  for (const [k, n] of Object.entries(p.kinds)) data.kinds[k] = increment(n);
+  for (const [k, n] of Object.entries(p.emos)) data.emos[k] = increment(n);
+  try { await setDoc(doc(db, "stats", p.day), data, { merge: true }); } catch (e) { console.warn("stats", e); }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushStats(); });
+// 오늘 처음 들어오면 "오늘 접속" 한 번 기록
+async function markActiveToday() {
+  const day = dayKey();
+  const key = "onchat-active-" + myPhone;
+  try { if (localStorage.getItem(key) === day) return; } catch (e) { /* 괜찮음 */ }
+  try {
+    await setDoc(doc(db, "stats", day, "active", myPhone), { at: Date.now() });
+    try { localStorage.setItem(key, day); } catch (e) { /* 괜찮음 */ }
+  } catch (e) { console.warn("active", e); }
+}
+
+/* ================= 신고하기 ================= */
+const REPORT_REASONS = ["욕설 · 괴롭힘", "스팸 · 광고", "이상한 사진", "다른 사람인 척 (사칭)", "기타"];
+let reportCtx = null; // { target, msg, roomId }
+function openReport(ctx) {
+  if (!ctx || !ctx.target || ctx.target === myPhone) return;
+  reportCtx = ctx;
+  $("report-form").reset();
+  $("report-title").textContent = ctx.msg ? "메시지 신고" : "사용자 신고";
+  $("report-target").textContent = `신고할 사람: ${nameOf(ctx.target)}` + (ctx.msg ? ` · "${String(ctx.msg.text || previewOf(ctx.msg)).slice(0, 40)}"` : "");
+  $("report-reasons").replaceChildren(
+    ...REPORT_REASONS.map((r, i) => {
+      const lab = el("label");
+      const inp = el("input");
+      inp.type = "radio";
+      inp.name = "report-reason";
+      inp.value = r;
+      if (i === 0) inp.checked = true;
+      lab.append(inp, r);
+      return lab;
+    })
+  );
+  openModal("report-modal");
+}
+function previewOf(m) {
+  if (!m) return "";
+  if (m.type === "image") return "사진";
+  if (m.type === "voice") return "음성 메시지";
+  if (m.type === "emoticon") return "이모티콘";
+  return m.text || "";
+}
+$("report-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const ctx = reportCtx;
+  if (!ctx || !myPhone) return;
+  const reason = (document.querySelector('input[name="report-reason"]:checked') || {}).value || "기타";
+  const data = {
+    from: myPhone,
+    fromNick: nameOf(myPhone).slice(0, 12),
+    target: ctx.target,
+    targetNick: nameOf(ctx.target).slice(0, 12),
+    reason,
+    detail: $("report-detail").value.trim().slice(0, 300),
+    msgText: ctx.msg ? String(previewOf(ctx.msg)).slice(0, 300) : "",
+    msgId: ctx.msg ? String(ctx.msg.id || "") : "",
+    roomId: ctx.roomId || "",
+    status: "new",
+    at: Date.now(),
+  };
+  try {
+    await setDoc(doc(collection(db, "reports")), data);
+    closeModal("report-modal");
+    toast("🚨 신고했어요. 온챗팀이 확인할게요");
+  } catch (err) {
+    console.warn(err);
+    toast("신고하지 못했어요 (Firestore 규칙 확인)");
+  }
+});
+$("mm-report").addEventListener("click", () => {
+  const m = menuMsg;
+  if (!m || m.sender === myPhone) return;
+  closeModal("msg-menu");
+  openReport({ target: m.sender, msg: m, roomId: currentRoom && currentRoom.id });
+});
+
+/* ---------- 신고함 (제작자) ---------- */
+let reports = [];
+let reportsTab = "new";
+let reportsStop = null;
+function startReports() {
+  if (reportsStop) return;
+  let first = true;
+  reportsStop = onSnapshot(query(collection(db, "reports"), orderBy("at"), limitToLast(200)), (snap) => {
+    const before = reports.filter((r) => r.status === "new").length;
+    reports = snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
+    const now = reports.filter((r) => r.status === "new").length;
+    if (!first && now > before) toast("🚨 새 신고가 들어왔어요");
+    first = false;
+    const badge = $("reports-badge");
+    badge.textContent = String(now);
+    badge.classList.toggle("hidden", now === 0);
+    if (!$("reports-modal").classList.contains("hidden")) renderReports();
+  }, (err) => console.warn(err));
+}
+function renderReports() {
+  $("rp-new").classList.toggle("on", reportsTab === "new");
+  $("rp-done").classList.toggle("on", reportsTab === "done");
+  const list = reports.filter((r) => (reportsTab === "new" ? r.status === "new" : r.status !== "new"));
+  $("reports-title").textContent = `신고함 (처리 전 ${reports.filter((r) => r.status === "new").length}개)`;
+  if (!list.length) {
+    $("reports-list").replaceChildren(el("p", "oc-empty", reportsTab === "new" ? "처리할 신고가 없어요 👍" : "처리한 신고가 없어요."));
+    return;
+  }
+  $("reports-list").replaceChildren(
+    ...list.map((r) => {
+      const card = el("div", "rp-card");
+      const head = el("div", "rp-head");
+      head.append(el("span", "rp-reason", r.reason || "기타"), el("span", "rp-time", new Date(r.at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })));
+      card.append(head, el("div", "", `신고된 사람: ${r.targetNick || ""} (${formatPhone(r.target)})`), el("div", "", `신고한 사람: ${r.fromNick || ""} (${formatPhone(r.from)})`));
+      if (r.msgText) card.append(el("div", "rp-msg", r.msgText));
+      if (r.detail) card.append(el("div", "", "📝 " + r.detail));
+      const btns = el("div", "rp-btns");
+      const view = el("button", "btn sm ghost", "신고된 사람 프로필");
+      view.type = "button";
+      view.addEventListener("click", async () => {
+        try {
+          const snap = await getDoc(doc(db, "users", r.target));
+          closeModal("reports-modal");
+          openProfile(snap.exists() ? { phone: r.target, ...snap.data() } : { phone: r.target, nickname: r.targetNick || formatPhone(r.target) }, false);
+        } catch (err) { toast("프로필을 못 불러왔어요"); }
+      });
+      const msg = el("button", "btn sm ghost", "온챗으로 메시지");
+      msg.type = "button";
+      msg.addEventListener("click", () => {
+        closeModal("reports-modal");
+        if (!ocInbox.some((t) => t.phone === r.target)) ocInbox = [{ phone: r.target, nickname: r.targetNick }, ...ocInbox];
+        setOcMode("thread", r.target);
+      });
+      const done = el("button", "btn sm", r.status === "new" ? "✔ 처리 완료" : "↩ 처리 전으로");
+      done.type = "button";
+      done.addEventListener("click", async () => {
+        try { await updateDoc(doc(db, "reports", r.id), { status: r.status === "new" ? "done" : "new" }); } catch (err) { toast("바꾸지 못했어요"); }
+      });
+      const del = el("button", "btn sm ghost", "지우기");
+      del.type = "button";
+      del.addEventListener("click", async () => {
+        if (!confirm("이 신고를 지울까요?")) return;
+        try { await deleteDoc(doc(db, "reports", r.id)); } catch (err) { toast("지우지 못했어요"); }
+      });
+      const ban = el("button", "btn sm danger", "🚫 정지");
+      ban.type = "button";
+      ban.addEventListener("click", () => { closeModal("reports-modal"); openBan(r.target, r.targetNick, r.reason); });
+      btns.append(view, msg, ban, done, del);
+      card.append(btns);
+      return card;
+    })
+  );
+}
+$("reports-row").addEventListener("click", () => { if (!creatorMode) return; reportsTab = "new"; renderReports(); openModal("reports-modal"); });
+$("rp-new").addEventListener("click", () => { reportsTab = "new"; renderReports(); });
+$("rp-done").addEventListener("click", () => { reportsTab = "done"; renderReports(); });
+
+/* ---------- 대시보드 (제작자) ---------- */
+function dashTile(label, value, sub, warn) {
+  const t = el("div", "dash-tile" + (warn ? " warn" : ""));
+  t.append(el("div", "l", label), el("div", "v", typeof value === "number" ? value.toLocaleString() : String(value)));
+  if (sub) t.append(el("div", "d", sub));
+  return t;
+}
+async function openDash() {
+  if (!creatorMode) return;
+  const body = $("dash-body");
+  body.replaceChildren(el("p", "oc-help", "숫자를 모으는 중..."));
+  openModal("dash-modal");
+  await flushStats(); // 내 것부터 반영
+  try {
+    const days = [];
+    for (let i = 6; i >= 0; i--) days.push(dayKey(Date.now() - i * 86400000));
+    const today = days[6];
+    const [usersSnap, statSnaps, activeSnap, yActiveSnap] = await Promise.all([
+      getDocs(query(collection(db, "users"), limit(2000))),
+      Promise.all(days.map((d) => getDoc(doc(db, "stats", d)).catch(() => null))),
+      getDocs(collection(db, "stats", today, "active")).catch(() => ({ size: 0 })),
+      getDocs(collection(db, "stats", days[5], "active")).catch(() => ({ size: 0 })),
+    ]);
+    const users = usersSnap.docs.map((d) => d.data()).filter((u) => u.uid);
+    const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+    const t0 = startToday.getTime();
+    const joinedToday = users.filter((u) => tsMillis(u.createdAt) >= t0).length;
+    const joined7 = users.filter((u) => tsMillis(u.createdAt) >= t0 - 6 * 86400000).length;
+    const stats = statSnaps.map((s) => (s && s.exists() ? s.data() : {}));
+    const msgs = stats.map((x) => Number(x.msgs) || 0);
+    const emoTotal = {};
+    for (const x of stats) for (const [k, n] of Object.entries(x.emos || {})) emoTotal[k] = (emoTotal[k] || 0) + (Number(n) || 0);
+    const kindsToday = stats[6].kinds || {};
+    const newReports = reports.filter((r) => r.status === "new").length;
+    const waitingQ = ocInbox.reduce((s, t) => s + (t.creatorUnread || 0), 0);
+
+    const tiles = el("div", "dash-tiles");
+    tiles.append(
+      dashTile("전체 가입자", users.length, `오늘 +${joinedToday} · 7일 +${joined7}`),
+      dashTile("오늘 접속한 사람", activeSnap.size || 0, `어제 ${yActiveSnap.size || 0}명`),
+      dashTile("오늘 보낸 메시지", msgs[6], `어제 ${msgs[5].toLocaleString()}개`),
+      dashTile("7일 메시지", msgs.reduce((a, b) => a + b, 0), `하루 평균 ${Math.round(msgs.reduce((a, b) => a + b, 0) / 7)}개`),
+      dashTile("처리 전 신고", newReports, newReports ? "신고함을 확인해 주세요" : "깨끗해요 👍", newReports > 0),
+      dashTile("안 읽은 문의", waitingQ, waitingQ ? "온챗 문의함 확인" : "다 읽었어요", waitingQ > 0),
+    );
+    const max = Math.max(1, ...msgs);
+    const bars = el("div", "dash-bars");
+    days.forEach((d, i) => {
+      const b = el("div", "dash-bar" + (i === 6 ? " today" : ""));
+      const bar = el("i");
+      bar.style.height = Math.round((msgs[i] / max) * 85) + "%";
+      const dt = new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6)));
+      b.append(el("b", "", String(msgs[i])), bar, el("span", "", i === 6 ? "오늘" : `${dt.getMonth() + 1}/${dt.getDate()}`));
+      bars.append(b);
+    });
+    const kindLine = el("p", "oc-help", `오늘: 글 ${kindsToday.text || 0} · 사진 ${kindsToday.image || 0} · 음성 ${kindsToday.voice || 0} · 이모티콘 ${kindsToday.emoticon || 0}`);
+    const top = Object.entries(emoTotal).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const emos = el("div", "dash-emos");
+    if (!top.length) emos.append(el("p", "oc-help", "아직 이모티콘 기록이 없어요."));
+    top.forEach(([k, n], i) => {
+      const code = k.replace("__", "/");
+      const row = el("div", "dash-emo");
+      row.append(el("span", "", `${i + 1}`), emoticonImg(code), el("span", "", (EMOTICONS[code.split("/")[0]] || {}).name || code), el("span", "n", `${n.toLocaleString()}번`));
+      emos.append(row);
+    });
+    body.replaceChildren(
+      tiles,
+      el("div", "dash-h", "📈 최근 7일 메시지"), bars, kindLine,
+      el("div", "dash-h", "🏆 인기 이모티콘 (7일)"), emos,
+      el("p", "oc-help", "메시지 수는 이번 업데이트부터 세기 시작했어요. 업데이트 안 한 폰에서 보낸 건 안 세져요."),
+    );
+  } catch (err) {
+    console.warn(err);
+    body.replaceChildren(el("p", "oc-help", "불러오지 못했어요. Firestore 규칙을 확인해 주세요."));
+  }
+}
+$("dash-row").addEventListener("click", openDash);
+
+
+/* ================= 앱 버전 바꾸기 (제작자) ================= */
+$("ver-row").addEventListener("click", async () => {
+  if (!creatorMode) return;
+  const v = prompt("모든 사람 설정에 보일 버전을 입력하세요 (예: V1.2.5)", shownVersion);
+  if (v === null) return;
+  const val = v.trim().slice(0, 20);
+  if (!val) return toast("버전을 입력해 주세요");
+  try {
+    const u = ocUser();
+    await setDoc(doc(db, "official", OC_ID), {
+      nickname: u.nickname, statusMessage: u.statusMessage || "", photo: u.photo || "", bg: u.bg || "",
+      youtube: safeYoutube(u.youtube) || "", appVersion: val,
+    });
+    toast(`🏷️ 버전을 ${val}(으)로 바꿨어요`);
+  } catch (err) {
+    console.warn(err);
+    toast("바꾸지 못했어요 (Firestore 규칙 확인)");
+  }
+});
+
+/* ================= 정지 ================= */
+// bans/{번호} = { until: 끝나는 시간(0이면 영구), reason, at }
+let myBan = null;
+function banActive(b) { return !!(b && (b.until === 0 || b.until > Date.now())); }
+function banText(b) {
+  const when = b.until === 0 ? "영구 정지" : `${new Date(b.until).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}까지`;
+  return `🚫 계정이 정지됐어요 (${when}) · 사유: ${b.reason || "운영 정책 위반"} · 문의는 온챗 채팅으로`;
+}
+function applyBan() {
+  const on = banActive(myBan);
+  $("ban-banner").classList.toggle("hidden", !on || !currentRoom);
+  if (on) $("ban-banner").textContent = banText(myBan);
+  if (currentRoom) {
+    if (on) {
+      $("chat-text").disabled = true;
+      $("attach-btn").disabled = true;
+      $("voice-btn").disabled = true;
+      $("send-btn").disabled = true;
+      $("chat-text").placeholder = "정지된 계정은 메시지를 보낼 수 없어요";
+    } else if ($("chat-text").placeholder.startsWith("정지된")) {
+      $("chat-text").disabled = false;
+      $("attach-btn").disabled = false;
+      $("voice-btn").disabled = false;
+      $("chat-text").placeholder = "메시지 입력";
+    }
+  }
+}
+function startBanWatch(phone) {
+  let first = true;
+  const stop = onSnapshot(doc(db, "bans", phone), (snap) => {
+    const was = banActive(myBan);
+    myBan = snap.exists() ? snap.data() : null;
+    const now = banActive(myBan);
+    if (now && (first || !was)) setTimeout(() => alert(banText(myBan).replace(" · 문의", "\n\n문의").replace(" · 사유", "\n사유")), 600);
+    if (!now && was && !first) toast("✅ 계정 정지가 풀렸어요");
+    first = false;
+    applyBan();
+  }, (err) => console.warn(err));
+  const t = setInterval(applyBan, 60000); // 기간이 끝나면 자동으로 풀림
+  return () => { stop(); clearInterval(t); myBan = null; };
+}
+const BAN_DAYS = [[1, "1일"], [3, "3일"], [7, "7일"], [30, "30일"], [0, "영구 정지"]];
+let banTarget = null;
+function openBan(target, nick, reason) {
+  if (!creatorMode || !target || target === myPhone) return;
+  banTarget = { phone: target, nick: nick || nameOf(target) };
+  $("ban-target").textContent = `정지할 사람: ${banTarget.nick} (${formatPhone(target)})`;
+  $("ban-reason").value = reason || "";
+  $("ban-days").replaceChildren(
+    ...BAN_DAYS.map(([d, label], i) => {
+      const lab = el("label");
+      const inp = el("input");
+      inp.type = "radio";
+      inp.name = "ban-days";
+      inp.value = String(d);
+      if (i === 0) inp.checked = true;
+      lab.append(inp, label);
+      return lab;
+    })
+  );
+  openModal("ban-modal");
+}
+$("ban-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!creatorMode || !banTarget) return;
+  const days = Number((document.querySelector('input[name="ban-days"]:checked') || {}).value || 1);
+  const reason = $("ban-reason").value.trim().slice(0, 60);
+  if (!reason) return toast("사유를 써 주세요");
+  const until = days === 0 ? 0 : Date.now() + days * 86400000;
+  if (!confirm(`${banTarget.nick}님을 ${days === 0 ? "영구" : days + "일"} 정지할까요?`)) return;
+  try {
+    const at = Date.now();
+    const batch = writeBatch(db);
+    batch.set(doc(db, "bans", banTarget.phone), { until, reason, at, nick: String(banTarget.nick).slice(0, 12) });
+    const text = `🚫 운영 정책 위반으로 계정이 ${days === 0 ? "영구" : days + "일"} 정지됐어요.\n사유: ${reason}\n문의할 게 있으면 여기에 답장해 주세요.`;
+    batch.set(doc(collection(db, "support", banTarget.phone, "messages")), { from: OC_ID, text, at });
+    batch.set(doc(db, "support", banTarget.phone), { phone: banTarget.phone, nickname: String(banTarget.nick).slice(0, 12), lastText: text.slice(0, 100), lastAt: at, lastFrom: OC_ID, userUnread: increment(1) }, { merge: true });
+    await batch.commit();
+    closeModal("ban-modal");
+    toast(`🚫 ${banTarget.nick}님을 정지했어요`);
+  } catch (err) {
+    console.warn(err);
+    toast("정지하지 못했어요 (Firestore 규칙 확인)");
+  }
+});
+async function unban(phone, nick) {
+  if (!creatorMode) return;
+  if (!confirm(`${nick || formatPhone(phone)}님의 정지를 풀까요?`)) return;
+  try {
+    await deleteDoc(doc(db, "bans", phone));
+    toast("✅ 정지를 풀었어요");
+    if (!$("bans-modal").classList.contains("hidden")) openBans();
+  } catch (err) { console.warn(err); toast("풀지 못했어요"); }
+}
+async function openBans() {
+  if (!creatorMode) return;
+  const box = $("bans-list");
+  box.replaceChildren(el("p", "oc-help", "불러오는 중..."));
+  openModal("bans-modal");
+  try {
+    const snap = await getDocs(collection(db, "bans"));
+    const list = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter(banActive).sort((a, b) => (b.at || 0) - (a.at || 0));
+    $("bans-title").textContent = `정지된 사용자 (${list.length}명)`;
+    if (!list.length) { box.replaceChildren(el("p", "oc-help", "정지된 사람이 없어요 👍")); return; }
+    box.replaceChildren(...list.map((b) => {
+      const row = el("div", "pick-row");
+      const name = el("div", "name");
+      name.append(`${b.nick || formatPhone(b.phone)}`, el("div", "note", `${formatPhone(b.phone)} · ${b.until === 0 ? "영구" : new Date(b.until).toLocaleDateString("ko-KR") + "까지"} · ${b.reason || ""}`));
+      const btn = el("button", "btn sm ghost", "해제");
+      btn.type = "button";
+      btn.addEventListener("click", () => unban(b.phone, b.nick));
+      row.append(name, btn);
+      return row;
+    }));
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "불러오지 못했어요. Firestore 규칙을 확인해 주세요."));
+  }
+}
+$("bans-row").addEventListener("click", openBans);
+async function isBanned(phone) {
+  try { const s = await getDoc(doc(db, "bans", phone)); return s.exists() && banActive(s.data()) ? s.data() : null; } catch (e) { return null; }
+}
+
+/* ================= 메시지 공감 ================= */
+const MSG_REACTS = [["heart", "❤️"], ["like", "👍"], ["haha", "😆"], ["wow", "😮"], ["sad", "😢"], ["fire", "🔥"]];
+const MSG_REACT_EMOJI = Object.fromEntries(MSG_REACTS);
+function renderMenuReacts(m) {
+  const box = $("mm-reacts");
+  const can = !m.deleted && m.type !== "system" && !!currentRoom && !$("chat-text").disabled;
+  box.classList.toggle("hidden", !can);
+  if (!can) return;
+  const mine = (m.reacts || {})[myPhone];
+  box.replaceChildren(...MSG_REACTS.map(([k, e]) => {
+    const b = el("button", mine === k ? "on" : "", e);
+    b.type = "button";
+    b.setAttribute("aria-label", "공감 " + e);
+    b.addEventListener("click", () => { closeModal("msg-menu"); toggleMsgReact(m, k); });
+    return b;
+  }));
+}
+async function toggleMsgReact(m, kind) {
+  const room = currentRoom;
+  if (!room || !m || !m.id) return;
+  const cur = (m.reacts || {})[myPhone];
+  const next = cur === kind ? "" : kind;
+  const reacts = { ...(m.reacts || {}) };
+  if (next) reacts[myPhone] = next; else delete reacts[myPhone];
+  patchLocalMessage(m.id, { reacts });
+  try {
+    await updateDoc(doc(db, "rooms", room.id, "messages", m.id), { [`reacts.${myPhone}`]: next });
+    if (navigator.vibrate) try { navigator.vibrate(10); } catch (e) { /* 괜찮음 */ }
+  } catch (err) {
+    console.warn(err);
+    patchLocalMessage(m.id, { reacts: m.reacts || {} });
+    toast("공감하지 못했어요");
+  }
+}
+function msgReactsRow(m) {
+  const r = m.reacts || {};
+  const counts = {};
+  for (const [p, k] of Object.entries(r)) if (k && MSG_REACT_EMOJI[k]) (counts[k] = counts[k] || []).push(p);
+  const kinds = MSG_REACTS.filter(([k]) => counts[k]);
+  if (!kinds.length) return null;
+  const row = el("div", "msg-reacts");
+  for (const [k, e] of kinds) {
+    const b = el("button", counts[k].includes(myPhone) ? "on" : "", `${e} ${counts[k].length}`);
+    b.type = "button";
+    b.addEventListener("click", () => showReactors(m));
+    row.append(b);
+  }
+  return row;
+}
+function showReactors(m) {
+  const r = m.reacts || {};
+  const list = Object.entries(r).filter(([, k]) => k && MSG_REACT_EMOJI[k]);
+  $("likes-title").textContent = `공감한 사람 ${list.length}`;
+  $("likes-list").replaceChildren(...list.map(([p, k]) => {
+    const row = el("div", "pick-row");
+    row.append(makeAvatar(userOf(p)), el("div", "name", nameOf(p) + (p === myPhone ? " (나)" : "")), el("span", "likes-total", MSG_REACT_EMOJI[k]));
+    if (p === myPhone) { row.style.cursor = "pointer"; row.addEventListener("click", () => { closeModal("likes-modal"); toggleMsgReact(m, k); }); }
+    return row;
+  }));
+  openModal("likes-modal");
+}
+
+/* ================= 투표 ================= */
+function pollOptRow(val) {
+  const row = el("div", "poll-opt-row");
+  const inp = el("input", "input");
+  inp.type = "text";
+  inp.maxLength = 40;
+  inp.placeholder = "항목";
+  inp.value = val || "";
+  const del = el("button", "", "✕");
+  del.type = "button";
+  del.setAttribute("aria-label", "항목 빼기");
+  del.addEventListener("click", () => { if ($("poll-opts").children.length > 2) row.remove(); });
+  row.append(inp, del);
+  return row;
+}
+$("menu-poll").addEventListener("click", () => {
+  if (!currentRoom) return;
+  if (banActive(myBan)) return toast("정지된 계정은 투표를 만들 수 없어요");
+  closeModal("room-menu");
+  $("poll-form").reset();
+  $("poll-opts").replaceChildren(pollOptRow(), pollOptRow());
+  openModal("poll-modal");
+  setTimeout(() => $("poll-q").focus(), 80);
+});
+$("poll-add").addEventListener("click", () => {
+  if ($("poll-opts").children.length >= 6) return toast("항목은 6개까지예요");
+  const r = pollOptRow();
+  $("poll-opts").append(r);
+  r.querySelector("input").focus();
+});
+$("poll-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const room = currentRoom;
+  if (!room) return;
+  const q = $("poll-q").value.trim().slice(0, 100);
+  const opts = [...$("poll-opts").querySelectorAll("input")].map((i) => i.value.trim().slice(0, 40)).filter(Boolean);
+  if (!q) return toast("질문을 써 주세요");
+  if (opts.length < 2) return toast("항목을 2개 이상 써 주세요");
+  if (new Set(opts).size !== opts.length) return toast("같은 항목이 있어요");
+  closeModal("poll-modal");
+  await sendItems([{ type: "poll", text: q, poll: { q, opts, multi: $("poll-multi").checked }, votes: {}, closed: false }], `📊 투표: ${q}`, null, room);
+});
+function pollBubble(m) {
+  const poll = m.poll || {};
+  const opts = Array.isArray(poll.opts) ? poll.opts : [];
+  const votes = m.votes || {};
+  const box = el("div", "bubble poll" + (poll.multi ? " multi" : ""));
+  const voters = Object.entries(votes).filter(([, v]) => Array.isArray(v) && v.length);
+  const counts = opts.map((_, i) => voters.filter(([, v]) => v.includes(i)).length);
+  const mine = Array.isArray(votes[myPhone]) ? votes[myPhone] : [];
+  const closed = !!m.closed;
+  box.append(el("div", "poll-q", "📊 " + (poll.q || m.text || "투표")), el("div", "poll-sub", (poll.multi ? "여러 개 선택 가능" : "하나만 선택") + (closed ? " · 마감됨" : "")));
+  const max = Math.max(1, voters.length);
+  opts.forEach((o, i) => {
+    const item = el("button", "poll-item" + (mine.includes(i) ? " on" : ""));
+    item.type = "button";
+    item.disabled = closed || banActive(myBan);
+    const fill = el("div", "fill");
+    fill.style.width = Math.round((counts[i] / max) * 100) + "%";
+    item.append(fill, el("span", "ck", mine.includes(i) ? "✓" : ""), el("span", "t", String(o)), el("span", "n", String(counts[i])));
+    item.addEventListener("click", (e) => { e.stopPropagation(); if (!longPressed) votePoll(m, i); });
+    box.append(item);
+  });
+  const foot = el("div", "poll-foot");
+  const who = el("button", "", `${voters.length}명 참여 ›`);
+  who.type = "button";
+  who.addEventListener("click", (e) => { e.stopPropagation(); showVoters(m); });
+  foot.append(who);
+  if (m.sender === myPhone && !closed) {
+    const end = el("button", "", "투표 마감");
+    end.type = "button";
+    end.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm("투표를 마감할까요? 더 이상 투표할 수 없어요.")) return;
+      try { await updateDoc(doc(db, "rooms", currentRoom.id, "messages", m.id), { closed: true }); patchLocalMessage(m.id, { closed: true }); } catch (err) { toast("마감하지 못했어요"); }
+    });
+    foot.append(end);
+  }
+  box.append(foot);
+  return box;
+}
+async function votePoll(m, i) {
+  const room = currentRoom;
+  if (!room || m.closed) return;
+  const poll = m.poll || {};
+  const cur = Array.isArray((m.votes || {})[myPhone]) ? m.votes[myPhone] : [];
+  let next;
+  if (poll.multi) next = cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i].sort();
+  else next = cur.length === 1 && cur[0] === i ? [] : [i];
+  const votes = { ...(m.votes || {}), [myPhone]: next };
+  patchLocalMessage(m.id, { votes });
+  try {
+    await updateDoc(doc(db, "rooms", room.id, "messages", m.id), { [`votes.${myPhone}`]: next });
+  } catch (err) {
+    console.warn(err);
+    patchLocalMessage(m.id, { votes: m.votes || {} });
+    toast("투표하지 못했어요");
+  }
+}
+function showVoters(m) {
+  const poll = m.poll || {};
+  const opts = Array.isArray(poll.opts) ? poll.opts : [];
+  const votes = m.votes || {};
+  $("likes-title").textContent = "투표한 사람";
+  const nodes = [];
+  opts.forEach((o, i) => {
+    const who = Object.entries(votes).filter(([, v]) => Array.isArray(v) && v.includes(i)).map(([p]) => p);
+    nodes.push(el("div", "section-title", `${o} · ${who.length}명`));
+    for (const p of who) {
+      const row = el("div", "pick-row");
+      row.append(makeAvatar(userOf(p)), el("div", "name", nameOf(p) + (p === myPhone ? " (나)" : "")));
+      nodes.push(row);
+    }
+  });
+  $("likes-list").replaceChildren(...nodes);
+  openModal("likes-modal");
+}
+
+/* ================= 채팅방 배경 (이 폰에만) ================= */
+const ROOM_BGS = [
+  ["", "기본", ""],
+  ["sky", "하늘", "linear-gradient(180deg,#BFE3FF,#EAF6FF)"],
+  ["mint", "민트", "linear-gradient(180deg,#C8F2E1,#F0FBF6)"],
+  ["peach", "복숭아", "linear-gradient(180deg,#FFD3C2,#FFF1EA)"],
+  ["lilac", "라일락", "linear-gradient(180deg,#DCCBFF,#F4EEFF)"],
+  ["night", "밤하늘", "linear-gradient(180deg,#1B2340,#3A3F6B)"],
+  ["sunset", "노을", "linear-gradient(180deg,#FF9A6B,#FFD36E)"],
+  ["forest", "숲", "linear-gradient(180deg,#2F5D50,#6FA48F)"],
+  ["dots", "물방울", "radial-gradient(circle,#FFC9A3 2px,transparent 2.5px) 0 0/22px 22px,#FFF6EE"],
+  ["grid", "모눈", "linear-gradient(#E3E8EF 1px,transparent 1px) 0 0/20px 20px,linear-gradient(90deg,#E3E8EF 1px,transparent 1px) 0 0/20px 20px,#FAFCFF"],
+  ["cherry", "벚꽃", "linear-gradient(180deg,#FFD6E5,#FFF2F7)"],
+];
+function roomBgKey() { return "onchat-roombg-" + myPhone; }
+function roomBgAll() { try { return JSON.parse(localStorage.getItem(roomBgKey()) || "{}") || {}; } catch (e) { return {}; } }
+function roomBgCss(v) {
+  if (!v) return "";
+  if (v.startsWith("data:image/jpeg;base64,") && safeImage(v)) return `url("${v}") center/cover`;
+  const p = ROOM_BGS.find((x) => x[0] === v);
+  return p ? p[2] : "";
+}
+function applyRoomBg() {
+  const list = $("msg-list");
+  const v = currentRoom ? roomBgAll()[currentRoom.id] || "" : "";
+  const css = roomBgCss(v);
+  list.style.background = css;
+  list.classList.toggle("has-bg", !!css);
+}
+function setRoomBg(v) {
+  if (!currentRoom) return;
+  const all = roomBgAll();
+  if (v) all[currentRoom.id] = v; else delete all[currentRoom.id];
+  try { localStorage.setItem(roomBgKey(), JSON.stringify(all)); } catch (e) { return toast("저장 공간이 부족해요. 사진을 더 작게 해 주세요"); }
+  applyRoomBg();
+  renderRoomBgs();
+}
+function renderRoomBgs() {
+  const cur = currentRoom ? roomBgAll()[currentRoom.id] || "" : "";
+  const btns = ROOM_BGS.map(([id, name, css]) => {
+    const b = el("button", cur === id ? "on" : "", name);
+    b.type = "button";
+    if (css) b.style.background = css;
+    if (id === "night" || id === "forest") b.style.color = "#fff";
+    b.addEventListener("click", () => setRoomBg(id));
+    return b;
+  });
+  const photo = el("button", cur.startsWith("data:") ? "on" : "", "📷 사진");
+  photo.type = "button";
+  if (cur.startsWith("data:")) { photo.style.background = roomBgCss(cur); photo.style.color = "#fff"; }
+  photo.addEventListener("click", () => $("room-bg-input").click());
+  $("room-bgs").replaceChildren(...btns, photo);
+}
+$("menu-bg").addEventListener("click", () => { if (!currentRoom) return; closeModal("room-menu"); renderRoomBgs(); openModal("bg-modal"); });
+$("room-bg-input").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try { setRoomBg(await compressImage(f, { maxSide: 1080, quality: 0.7, maxBytes: 300000 })); toast("🎨 배경을 바꿨어요"); } catch (err) { toast(err.message || "사진을 못 불러왔어요"); }
+});
+
+
+/* ================= 생일 ================= */
+// users/{번호}.birthday = "MM-DD" (연도는 안 받음)
+function bdayValid(b) { return typeof b === "string" && /^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(b); }
+function bdayText(b) { if (!bdayValid(b)) return ""; const [m, d] = b.split("-").map(Number); return `${m}월 ${d}일`; }
+function todayMD(t = Date.now()) { const d = new Date(t); return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function daysUntilBday(b) {
+  if (!bdayValid(b)) return Infinity;
+  const [m, d] = b.split("-").map(Number);
+  const now = new Date(); now.setHours(0, 0, 0, 0);
+  let next = new Date(now.getFullYear(), m - 1, d);
+  if (next < now) next = new Date(now.getFullYear() + 1, m - 1, d);
+  return Math.round((next - now) / 86400000);
+}
+function fillBdaySelects(b) {
+  const ms = $("edit-bmonth"), ds = $("edit-bday");
+  ms.replaceChildren(el("option", "", "월"), ...Array.from({ length: 12 }, (_, i) => { const o = el("option", "", `${i + 1}월`); o.value = String(i + 1).padStart(2, "0"); return o; }));
+  ms.firstChild.value = "";
+  ds.replaceChildren(el("option", "", "일"), ...Array.from({ length: 31 }, (_, i) => { const o = el("option", "", `${i + 1}일`); o.value = String(i + 1).padStart(2, "0"); return o; }));
+  ds.firstChild.value = "";
+  if (bdayValid(b)) { const [m, d] = b.split("-"); ms.value = m; ds.value = d; }
+}
+function readBdaySelects() {
+  const m = $("edit-bmonth").value, d = $("edit-bday").value;
+  if (!m || !d) return "";
+  const v = `${m}-${d}`;
+  const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][Number(m) - 1];
+  return Number(d) <= days ? v : null; // null = 없는 날짜
+}
+function confetti() {
+  const box = el("div", "bday-confetti");
+  const colors = ["#FF6B9A", "#FF9F43", "#FFD43B", "#69DB7C", "#4DABF7", "#B197FC"];
+  for (let i = 0; i < 70; i++) {
+    const c = el("i");
+    c.style.left = Math.random() * 100 + "%";
+    c.style.background = colors[i % colors.length];
+    c.style.animationDuration = 2 + Math.random() * 2.5 + "s";
+    c.style.animationDelay = Math.random() * 0.8 + "s";
+    box.append(c);
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 5500);
+}
+function renderBdayBox() {
+  const box = $("bday-box");
+  if (!box) return;
+  const list = friends
+    .filter((f) => bdayValid(f.birthday) && !blocked.has(f.phone))
+    .map((f) => ({ f, d: daysUntilBday(f.birthday) }))
+    .filter((x) => x.d <= 7)
+    .sort((a, b) => a.d - b.d);
+  box.classList.toggle("hidden", list.length === 0 || !!$("friend-search").value.trim());
+  if (!list.length) return;
+  const nodes = [el("div", "bt", list.some((x) => x.d === 0) ? "🎂 오늘 생일인 친구가 있어요!" : "🎂 다가오는 생일")];
+  for (const { f, d } of list) {
+    const row = el("div", "bd-row");
+    row.append(makeAvatar(f), el("span", "nm", f.nickname), el("span", "when", d === 0 ? "오늘!" : d === 1 ? "내일" : `${d}일 뒤 · ${bdayText(f.birthday)}`));
+    if (d === 0) {
+      const b = el("button", "btn sm", "🎉 축하하기");
+      b.type = "button";
+      b.addEventListener("click", (e) => { e.stopPropagation(); celebrate(f); });
+      row.append(b);
+    }
+    row.addEventListener("click", () => openProfile(f, false));
+    nodes.push(row);
+  }
+  box.replaceChildren(...nodes);
+}
+// 생일 축하: 1:1 채팅을 열고 축하 메시지를 입력해 둠
+async function celebrate(f) {
+  closeModal("profile-modal");
+  await openDm(f);
+  setTimeout(() => {
+    const t = $("chat-text");
+    if (t && !t.disabled && !t.value) { t.value = "생일 축하해! 🎂🎉"; t.dispatchEvent(new Event("input")); t.focus(); }
+  }, 400);
+}
+// 앱을 열 때 하루에 한 번: 오늘 생일인 친구 알려 주기 / 내 생일이면 축하
+function checkBirthdays() {
+  if (!myPhone) return;
+  const today = todayMD();
+  const key = "onchat-bday-seen-" + myPhone;
+  let seen = "";
+  try { seen = localStorage.getItem(key) || ""; } catch (e) { /* 괜찮음 */ }
+  const stamp = dayKey();
+  if (seen === stamp) return;
+  const mine = me && me.birthday === today;
+  const theirs = friends.filter((f) => f.birthday === today && !blocked.has(f.phone));
+  if (!mine && !theirs.length) return;
+  try { localStorage.setItem(key, stamp); } catch (e) { /* 괜찮음 */ }
+  setTimeout(() => {
+    if (mine) {
+      confetti();
+      alert(`🎂 ${me.nickname}님, 생일 축하해요! 🎉\n\n오늘 하루 행복하세요 - 온챗팀`);
+    }
+    if (theirs.length) {
+      toast(`🎂 오늘 ${theirs.map((f) => f.nickname).slice(0, 3).join(", ")}${theirs.length > 3 ? ` 외 ${theirs.length - 3}명` : ""} 생일이에요! 친구 탭에서 축하해 주세요`);
+    }
+  }, 3000);
+}
+
+/* ================= 프로필 방문자 수 (숫자만) ================= */
+// users/{번호}/visits/{날짜 또는 total} = { n }  — 누가 봤는지는 저장 안 함
+async function recordVisit(phone) {
+  if (!myPhone || !phone || phone === myPhone || phone === OC_ID) return;
+  const day = dayKey();
+  const key = `onchat-visit-${myPhone}`;
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (e) { seen = {}; }
+  if (seen.day !== day) seen = { day, p: {} };
+  if (seen.p[phone]) return; // 오늘 이미 셌어요 (같은 사람은 하루 1번)
+  seen.p[phone] = 1;
+  try { localStorage.setItem(key, JSON.stringify(seen)); } catch (e) { /* 괜찮음 */ }
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, "users", phone, "visits", day), { n: increment(1) }, { merge: true });
+    batch.set(doc(db, "users", phone, "visits", "total"), { n: increment(1) }, { merge: true });
+    await batch.commit();
+  } catch (e) { console.warn("visit", e); }
+}
+async function showMyVisits() {
+  const box = $("pv-visits");
+  box.classList.add("hidden");
+  if (!myPhone) return;
+  try {
+    const [t, a] = await Promise.all([
+      getDoc(doc(db, "users", myPhone, "visits", dayKey())),
+      getDoc(doc(db, "users", myPhone, "visits", "total")),
+    ]);
+    if (!profileIsMe) return;
+    const today = t.exists() ? Number(t.data().n) || 0 : 0;
+    const total = a.exists() ? Number(a.data().n) || 0 : 0;
+    box.textContent = `👀 오늘 ${today.toLocaleString()}명 · 전체 ${total.toLocaleString()}명이 내 프로필을 봤어요`;
+    box.classList.remove("hidden");
+  } catch (e) { console.warn(e); }
+}
+
+
+/* ================= 화면 크기 (핸드폰 / 아이패드 / 컴퓨터) ================= */
+const LAYOUTS = [["phone", "핸드폰"], ["tablet", "아이패드"], ["desktop", "컴퓨터"]];
+function currentLayout() {
+  let v = "phone";
+  try { v = localStorage.getItem("onchat-layout") || "phone"; } catch (e) { /* 괜찮음 */ }
+  return LAYOUTS.some(([k]) => k === v) ? v : "phone";
+}
+function applyLayout() {
+  const v = currentLayout();
+  document.body.classList.toggle("layout-tablet", v === "tablet");
+  document.body.classList.toggle("layout-desktop", v === "desktop");
+  const label = (LAYOUTS.find(([k]) => k === v) || LAYOUTS[0])[1];
+  $("layout-value").textContent = label + " ›";
+  $("layout-sub").textContent = v === "phone" ? "이 기기에서만 바뀌어요" : "왼쪽 목록 + 오른쪽 채팅방 (이 기기에서만)";
+}
+$("layout-row").addEventListener("click", () => {
+  const v = currentLayout();
+  const i = LAYOUTS.findIndex(([k]) => k === v);
+  const next = LAYOUTS[(i + 1) % LAYOUTS.length];
+  try { localStorage.setItem("onchat-layout", next[0]); } catch (e) { /* 괜찮음 */ }
+  applyLayout();
+  toast(`🖥️ ${next[1]} 화면으로 바꿨어요`);
+});
+applyLayout();
+
+/* ================= 이모티콘 창 ↔ 키보드 (폰) ================= */
+// 폰에서 글을 쓰려고 입력창을 누르면(키보드가 올라오면) 이모티콘 창은 닫기
+$("chat-text").addEventListener("focus", () => {
+  if (phoneKeyboard() && !$("emo-panel").classList.contains("hidden")) toggleEmoPanel(false);
+});
+
+/* ---------- 온챗 공식 프로필 편집 (제작자) ---------- */
+let oceDraft = null;
+function renderOce() {
+  const u = { ...oceDraft, phone: OC_ID };
+  paintAvatar($("oce-avatar"), u);
+  paintBg($("oce-preview"), u.bg);
+  const box = $("oce-bgs");
+  const opts = [["preset:logo", BG_PRESETS.logo]].concat(Object.entries(BG_PRESETS).filter(([k]) => k !== "logo").map(([k, v]) => ["preset:" + k, v]));
+  const btns = opts.map(([id, p]) => {
+    const b = el("button", oceDraft.bg === id ? "on" : "");
+    b.type = "button";
+    b.title = p.name;
+    b.style.background = p.css;
+    b.addEventListener("click", () => { oceDraft.bg = id; renderOce(); });
+    return b;
+  });
+  const up = el("button", safeImage(oceDraft.bg) ? "on" : "", "📷 사진");
+  up.type = "button";
+  if (safeImage(oceDraft.bg)) up.style.background = bgCss(oceDraft.bg);
+  up.addEventListener("click", () => $("oce-bg-input").click());
+  box.replaceChildren(...btns, up);
+}
+function openOcEdit() {
+  if (!creatorMode) return;
+  oceDraft = { ...ocUser() };
+  $("oce-name").value = oceDraft.nickname || "";
+  $("oce-status").value = oceDraft.statusMessage || "";
+  $("oce-yt").value = oceDraft.youtube || "";
+  renderOce();
+  openModal("oc-edit-modal");
+}
+$("oc-edit-row").addEventListener("click", openOcEdit);
+$("yt-row").addEventListener("click", openYoutube);
+$("oce-name").addEventListener("input", () => { oceDraft.nickname = $("oce-name").value; renderOce(); });
+$("oce-photo-btn").addEventListener("click", () => $("oce-photo-input").click());
+$("oce-photo-reset").addEventListener("click", () => { oceDraft.photo = ""; renderOce(); });
+$("oce-photo-input").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try { oceDraft.photo = await compressImage(f, { maxSide: 400, quality: 0.8, maxBytes: 150000 }); renderOce(); } catch (err) { toast(err.message || "사진을 못 불러왔어요"); }
+});
+$("oce-bg-input").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try { oceDraft.bg = await compressImage(f, { maxSide: 1080, quality: 0.75, maxBytes: 350000 }); renderOce(); } catch (err) { toast(err.message || "사진을 못 불러왔어요"); }
+});
+$("oce-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nickname = $("oce-name").value.trim().slice(0, 12);
+  if (!nickname) return toast("이름을 입력해 주세요");
+  const ytRaw = $("oce-yt").value.trim();
+  const youtube = safeYoutube(ytRaw);
+  if (ytRaw && !youtube) return toast("유튜브 주소(https://www.youtube.com/...)만 넣을 수 있어요");
+  const data = { nickname, statusMessage: $("oce-status").value.trim().slice(0, 40), photo: oceDraft.photo || "", bg: oceDraft.bg || "", youtube, appVersion: shownVersion };
+  try {
+    await setDoc(doc(db, "official", OC_ID), data);
+    closeModal("oc-edit-modal");
+    toast("온챗 프로필을 저장했어요");
+  } catch (err) {
+    console.warn(err);
+    toast("저장하지 못했어요 (Firestore 규칙 확인)");
+  }
+});
+
+/* ================= 오토클리커 (제작자 전용, 테스트용) ================= */
+let ac = { x: null, y: null, timer: null, count: 0, max: 0, gap: 200 };
+function acEls() {
+  let panel = $("ac-panel");
+  if (panel) return panel;
+  panel = el("div");
+  panel.id = "ac-panel";
+  panel.innerHTML = `
+    <div class="ac-head"><span>🖱️ 오토클리커</span><button class="ac-x" type="button" aria-label="닫기">✕</button></div>
+    <button class="ac-btn" data-a="pick" type="button">🎯 누를 곳 정하기</button>
+    <div class="ac-line"><span>간격</span><select data-a="gap">
+      <option value="5">0.005초</option><option value="10">0.01초</option><option value="20">0.02초</option>
+      <option value="50" selected>0.05초</option><option value="100">0.1초</option><option value="200">0.2초</option>
+      <option value="500">0.5초</option><option value="1000">1초</option><option value="3000">3초</option></select></div>
+    <div class="ac-line"><span>횟수 (0=무한)</span><input data-a="max" type="number" min="0" max="100000" value="0" inputmode="numeric"></div>
+    <button class="ac-btn go" data-a="run" type="button">▶ 시작</button>
+    <div class="ac-count">누른 횟수: <b data-a="count">0</b></div>`;
+  document.body.append(panel);
+  const mark = el("div");
+  mark.id = "ac-mark";
+  mark.style.display = "none";
+  document.body.append(mark);
+  panel.querySelector(".ac-x").addEventListener("click", () => stopAutoClicker(true));
+  panel.querySelector('[data-a="pick"]').addEventListener("click", acPick);
+  panel.querySelector('[data-a="run"]').addEventListener("click", () => (ac.timer ? stopAutoClicker(false) : startAutoClicker()));
+  // 패널 끌어서 옮기기
+  const head = panel.querySelector(".ac-head");
+  let drag = null;
+  head.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".ac-x")) return;
+    const r = panel.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    panel.style.left = Math.max(0, Math.min(innerWidth - panel.offsetWidth, e.clientX - drag.dx)) + "px";
+    panel.style.top = Math.max(0, Math.min(innerHeight - panel.offsetHeight, e.clientY - drag.dy)) + "px";
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+  });
+  head.addEventListener("pointerup", () => { drag = null; });
+  return panel;
+}
+function openAutoClicker() {
+  if (!creatorMode) return;
+  acEls();
+  $("ac-panel").style.display = "";
+  toast("🎯 누를 곳을 먼저 정해 주세요");
+}
+$("ac-row").addEventListener("click", openAutoClicker);
+
+function acPick() {
+  if (ac.timer) stopAutoClicker(false);
+  const cover = el("div");
+  cover.id = "ac-pick";
+  cover.append(el("p", "", "누를 곳을 탭하세요"));
+  cover.addEventListener("click", (e) => {
+    ac.x = e.clientX;
+    ac.y = e.clientY;
+    cover.remove();
+    const mark = $("ac-mark");
+    mark.style.left = ac.x + "px";
+    mark.style.top = ac.y + "px";
+    mark.style.display = "";
+  });
+  document.body.append(cover);
+}
+
+function acClickOnce() {
+  const panel = $("ac-panel");
+  const mark = $("ac-mark");
+  panel.style.visibility = "hidden";
+  const target = document.elementFromPoint(ac.x, ac.y);
+  panel.style.visibility = "";
+  if (target && !target.closest("#ac-panel")) {
+    const o = { bubbles: true, cancelable: true, clientX: ac.x, clientY: ac.y, view: window };
+    try {
+      target.dispatchEvent(new PointerEvent("pointerdown", { ...o, pointerId: 99, isPrimary: true }));
+      target.dispatchEvent(new MouseEvent("mousedown", o));
+      target.dispatchEvent(new PointerEvent("pointerup", { ...o, pointerId: 99, isPrimary: true }));
+      target.dispatchEvent(new MouseEvent("mouseup", o));
+    } catch (e) { /* 일부 브라우저 */ }
+    target.dispatchEvent(new MouseEvent("click", o));
+  }
+  ac.count++;
+  panel.querySelector('[data-a="count"]').textContent = ac.count;
+  mark.classList.remove("hit");
+  void mark.offsetWidth;
+  mark.classList.add("hit");
+  if (ac.max > 0 && ac.count >= ac.max) stopAutoClicker(false);
+}
+function startAutoClicker() {
+  if (!creatorMode) return;
+  const panel = acEls();
+  if (ac.x == null) { toast("🎯 누를 곳을 먼저 정해 주세요"); return acPick(); }
+  ac.gap = Number(panel.querySelector('[data-a="gap"]').value) || 50;
+  ac.max = Math.max(0, Math.floor(Number(panel.querySelector('[data-a="max"]').value) || 0));
+  ac.count = 0;
+  panel.querySelector('[data-a="count"]').textContent = "0";
+  const btn = panel.querySelector('[data-a="run"]');
+  btn.textContent = "■ 멈추기";
+  btn.className = "ac-btn stop";
+  // 브라우저 타이머는 너무 짧으면 느려져서, 10ms마다 여러 번 눌러서 속도를 맞춤 (0.005초 = 10ms에 2번)
+  const tick = Math.max(ac.gap, 10);
+  const per = Math.max(1, Math.round(tick / ac.gap));
+  ac.timer = setInterval(() => {
+    for (let i = 0; i < per && ac.timer; i++) acClickOnce();
+  }, tick);
+}
+function stopAutoClicker(close) {
+  if (ac.timer) clearInterval(ac.timer);
+  ac.timer = null;
+  const panel = $("ac-panel");
+  if (!panel) return;
+  const btn = panel.querySelector('[data-a="run"]');
+  btn.textContent = "▶ 시작";
+  btn.className = "ac-btn go";
+  if (close) {
+    panel.style.display = "none";
+    $("ac-mark").style.display = "none";
+    ac.x = ac.y = null;
+  }
+}
+window.__onchatAc = { get state() { return { ...ac, running: !!ac.timer }; } };
+
+/* ================= 하단 탭 ================= */
+document.querySelectorAll(".tabbar button").forEach((btn) => {
+  btn.addEventListener("click", () => showTab(btn.dataset.tab));
+});
+
+function showTab(name) {
+  document.querySelectorAll(".tabbar button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === name);
+  });
+  for (const tab of ["friends", "chats", "settings"]) {
+    $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
+  }
+}
+
+/* ================= 팝업 열고 닫기 ================= */
+function openModal(id) {
+  $(id).classList.remove("hidden");
+}
+function closeModal(id) {
+  $(id).classList.add("hidden");
+}
+function closeAllModals() {
+  document.querySelectorAll(".overlay").forEach((o) => o.classList.add("hidden"));
+  $("viewer").classList.add("hidden");
+}
+document.querySelectorAll(".overlay").forEach((overlay) => {
+  // 바깥 어두운 부분 누르면 닫기
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) overlay.classList.add("hidden");
+  });
+  overlay.querySelector("[data-close]").addEventListener("click", () => {
+    overlay.classList.add("hidden");
+  });
+});
+
+/* ================= 로그인 (Gmail 인증) ================= */
+// 가입: 닉네임 + 전화번호 + Gmail + 비밀번호 → Gmail로 온 링크를 누르면 끝
+// 로그인: 전화번호 + Gmail + 비밀번호 (전화번호가 그 Gmail에 등록된 번호여야 함)
+// 계정(uid) ↔ 전화번호 연결은 accounts/{uid} 에 저장
+auth.languageCode = "ko"; // 인증 메일을 한국어로
+
+let authMode = "signup";  // "signup" | "login" | "verify" | "finish"
+let inFlow = false;       // 가입/로그인 버튼 처리 중 (이때는 화면 이동을 버튼 쪽에서 처리)
+let loginPhone = "";      // 로그인할 때 입력한 번호 (계정 번호와 맞는지 확인용)
+let verifyTimer = null;
+let resendTimer = null;
+let useGmail = false;     // 예전에 Gmail로 가입한 사람이 로그인할 때만 Gmail 칸 보임
+
+// Gmail 없이 가입: 전화번호로 계정용 주소를 만듦 (메일은 안 감)
+function phoneEmail(phone) {
+  return phone + "@onchat-fc78e.firebaseapp.com";
+}
+
+function showLoginMsg(text) {
+  $("login-msg").textContent = text;
+}
+
+function authErrorMessage(err) {
+  const map = {
+    "auth/email-already-in-use": "이미 가입된 Gmail이에요. '기존 프로필로 로그인'으로 들어가 주세요.",
+    "auth/invalid-email": "Gmail 주소를 다시 확인해 주세요.",
+    "auth/missing-email": "Gmail 주소를 입력해 주세요.",
+    "auth/weak-password": "비밀번호는 6자 이상으로 해 주세요.",
+    "auth/missing-password": "비밀번호를 입력해 주세요.",
+    "auth/invalid-credential": "Gmail 또는 비밀번호가 맞지 않아요.",
+    "auth/invalid-login-credentials": "Gmail 또는 비밀번호가 맞지 않아요.",
+    "auth/wrong-password": "Gmail 또는 비밀번호가 맞지 않아요.",
+    "auth/user-not-found": "Gmail 또는 비밀번호가 맞지 않아요.",
+    "auth/user-disabled": "사용이 정지된 계정이에요.",
+    "auth/too-many-requests": "너무 자주 시도해서 잠깐 막혔어요. 1시간쯤 뒤에 다시 해 주세요. (그동안 누르면 더 오래 막혀요)",
+    "auth/network-request-failed": "인터넷 연결을 확인해 주세요.",
+    "auth/operation-not-allowed": "Firebase에서 '이메일/비밀번호' 로그인이 꺼져 있어요. (Authentication → 로그인 방법)",
+    "auth/operation-not-supported-in-this-environment": "파일로 열면 로그인이 안 돼요. GitHub Pages 주소로 열어 주세요.",
+    "auth/unauthorized-domain": "이 주소는 Firebase에 등록되지 않았어요. (Authentication → 설정 → 승인된 도메인)",
+    "permission-denied": "권한이 없어요. Firebase 보안 규칙을 최신으로 게시했는지 확인해 주세요.",
+  };
+  return map[err && err.code] || `문제가 생겼어요. (${(err && (err.code || err.message)) || "알 수 없음"})`;
+}
+
+/* ---------- 화면 전환 ---------- */
+function hideSplash() {
+  const sp = document.getElementById("splash");
+  if (!sp || sp.classList.contains("out")) return;
+  sp.classList.add("out");
+  setTimeout(() => sp.remove(), 300);
+}
+
+function showWelcome() {
+  hideSplash();
+  stopVerifyWatch();
+  $("auth-form").reset();
+  $("welcome").classList.remove("hidden");
+  $("auth-panel").classList.add("hidden");
+  $("login-screen").classList.remove("hidden");
+  $("main-screen").classList.add("hidden");
+  showLoginMsg("");
+}
+
+const AUTH_TEXT = {
+  signup: {
+    title: "새 프로필 만들기",
+    desc: "전화번호와 비밀번호로 다른 기기에서도 로그인할 수 있어요. 비밀번호는 꼭 기억해 주세요.",
+    submit: "가입하고 시작하기",
+    switchText: "이미 프로필이 있나요?",
+    switchBtn: "기존 프로필로 로그인",
+  },
+  login: {
+    title: "기존 프로필로 로그인",
+    desc: "가입할 때 쓴 전화번호와 비밀번호를 입력해 주세요. 다른 기기에서도 그대로 이어서 쓸 수 있어요.",
+    submit: "로그인",
+    switchText: "처음이신가요?",
+    switchBtn: "새 프로필 만들기",
+  },
+  verify: {
+    title: "Gmail 인증",
+    desc: "",
+    submit: "",
+    switchText: "",
+    switchBtn: "다른 계정으로 로그인",
+  },
+  finish: {
+    title: "프로필 만들기",
+    desc: "닉네임과 전화번호를 정하면 시작할 수 있어요.",
+    submit: "시작하기",
+    switchText: "",
+    switchBtn: "다른 계정으로 로그인",
+  },
+};
+
+function showAuth(mode) {
+  hideSplash();
+  authMode = mode;
+  const t = AUTH_TEXT[mode];
+  $("welcome").classList.add("hidden");
+  $("auth-panel").classList.remove("hidden");
+  $("login-screen").classList.remove("hidden");
+  $("main-screen").classList.add("hidden");
+  showLoginMsg("");
+
+  $("auth-title").textContent = t.title;
+  $("auth-desc").textContent = t.desc;
+  $("auth-desc").classList.toggle("hidden", !t.desc);
+  $("auth-submit").textContent = t.submit;
+  $("switch-text").textContent = t.switchText;
+  $("switch-btn").textContent = t.switchBtn;
+
+  const isVerify = mode === "verify";
+  $("auth-form").classList.toggle("hidden", isVerify);
+  $("verify-box").classList.toggle("hidden", !isVerify);
+  $("nick-field").classList.toggle("hidden", mode === "login");
+  $("email-field").classList.toggle("hidden", !(mode === "login" && useGmail));
+  $("gmail-toggle").classList.toggle("hidden", mode !== "login" || useGmail);
+  $("pw-field").classList.toggle("hidden", mode === "finish");
+  $("forgot-btn").classList.toggle("hidden", !(mode === "login" && useGmail));
+  $("password").autocomplete = mode === "signup" ? "new-password" : "current-password";
+
+  if (!isVerify) stopVerifyWatch();
+  setTimeout(() => {
+    // 이미 다른 칸에 입력 중이면 커서를 뺏지 않음
+    const a = document.activeElement;
+    if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) return;
+    if (mode === "signup" || mode === "finish") $("nickname").focus();
+    else if (mode === "login") $("phone").focus();
+  }, 50);
+}
+
+$("gmail-toggle").addEventListener("click", () => {
+  useGmail = true;
+  showAuth("login");
+  $("email").focus();
+});
+$("go-signup").addEventListener("click", () => {
+  useGmail = false;
+  $("auth-form").reset();
+  showAuth("signup");
+});
+$("go-login").addEventListener("click", () => {
+  useGmail = false;
+  $("auth-form").reset();
+  showAuth("login");
+});
+$("auth-back").addEventListener("click", async () => {
+  if (auth.currentUser) await signOut(auth); // 인증 대기/프로필 만들기에서 뒤로 → 로그아웃
+  showWelcome();
+});
+$("switch-btn").addEventListener("click", async () => {
+  if (authMode === "verify" || authMode === "finish") {
+    await signOut(auth); // → 첫 화면
+    return;
+  }
+  useGmail = false;
+  showAuth(authMode === "login" ? "signup" : "login");
+});
+
+/* ---------- 가입하다 만 정보 기억 (인증 링크 누르고 돌아왔을 때 이어서) ---------- */
+function savePending(email, data) {
+  try { localStorage.setItem("onchat-pending:" + email, JSON.stringify(data)); } catch (e) { /* 못 저장해도 프로필 만들기 화면에서 다시 물어봄 */ }
+}
+function readPending(email) {
+  try { return JSON.parse(localStorage.getItem("onchat-pending:" + email) || "null"); } catch (e) { return null; }
+}
+function clearPending(email) {
+  try { localStorage.removeItem("onchat-pending:" + email); } catch (e) { /* 괜찮음 */ }
+}
+
+/* ---------- 가입 / 로그인 / 프로필 만들기 버튼 ---------- */
+$("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (inFlow) return;
+  showLoginMsg("");
+  const nickname = $("nickname").value.trim();
+  const phone = onlyDigits($("phone").value);
+  const typed = $("email").value.trim().toLowerCase();
+  const gmailLogin = authMode === "login" && useGmail;
+  const email = gmailLogin ? typed : phoneEmail(phone);
+  const password = $("password").value;
+
+  if ((authMode === "signup" || authMode === "finish") && !nickname) return fail("닉네임을 입력해 주세요.", "nickname");
+  if (!isValidPhone(phone)) return fail("전화번호를 다시 확인해 주세요.", "phone");
+  if (authMode !== "finish") {
+    if (gmailLogin && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail("Gmail 주소를 다시 확인해 주세요.", "email");
+    if (password.length < 6) return fail("비밀번호는 6자 이상으로 해 주세요.", "password");
+  }
+
+  const btn = $("auth-submit");
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "잠시만요...";
+  inFlow = true;
+  try {
+    if (authMode === "signup") await doSignup(nickname, phone, email, password);
+    else if (authMode === "login") await doLogin(phone, email, password);
+    else if (authMode === "finish") await createProfile(auth.currentUser, phone, nickname);
+  } catch (err) {
+    console.warn(err);
+    const code = err && err.code;
+    const badLogin = ["auth/invalid-credential", "auth/invalid-login-credentials", "auth/wrong-password", "auth/user-not-found"].includes(code);
+    if (authMode === "signup" && code === "auth/email-already-in-use") {
+      showLoginMsg("이미 가입된 전화번호예요. '기존 프로필로 로그인'으로 들어가 주세요.");
+    } else if (authMode === "login" && !gmailLogin && badLogin) {
+      showLoginMsg("전화번호 또는 비밀번호가 맞지 않아요. 예전에 Gmail로 가입했다면 위의 '예전에 Gmail로 가입했어요'를 눌러 주세요.");
+    } else {
+      showLoginMsg(authErrorMessage(err));
+    }
+  } finally {
+    inFlow = false;
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
+
+function fail(text, focusId) {
+  showLoginMsg(text);
+  if (focusId) $(focusId).focus();
+}
+
+async function doSignup(nickname, phone, email, password) {
+  let user;
+  try {
+    ({ user } = await createUserWithEmailAndPassword(auth, email, password));
+  } catch (err) {
+    if (err && err.code === "auth/email-already-in-use") {
+      // 예전에 가입하다 만 Gmail일 수 있음 → 비밀번호가 맞으면 이어서 진행
+      try {
+        ({ user } = await signInWithEmailAndPassword(auth, email, password));
+      } catch (e) {
+        throw err; // 비밀번호가 다르면 "이미 가입된 Gmail" 안내
+      }
+      savePending(email, { nickname, phone });
+      loginPhone = phone;
+      await afterVerified(user);
+      return;
+    }
+    throw err;
+  }
+  // 이미 다른 사람이 쓰는 번호면 방금 만든 계정은 지우고 안내
+  const taken = await phoneOwner(phone);
+  if (taken && taken !== user.uid) {
+    await deleteUser(user).catch(() => signOut(auth));
+    showAuth("signup");
+    $("nickname").value = nickname;
+    $("email").value = email;
+    fail("이미 다른 사람이 가입한 전화번호예요.", "phone");
+    return;
+  }
+  await createProfile(user, phone, nickname);
+}
+
+async function doLogin(phone, email, password) {
+  const { user } = await signInWithEmailAndPassword(auth, email, password);
+  loginPhone = phone;
+  await afterVerified(user);
+}
+
+// 이 번호를 이미 쓰는 계정 (없으면 null, 예전 버전에서 만든 주인 없는 프로필도 null)
+async function phoneOwner(phone) {
+  const snap = await getDoc(doc(db, "users", phone));
+  return snap.exists() ? snap.data().uid || null : null;
+}
+
+/* ---------- Gmail 인증 기다리기 ---------- */
+let mailBlocked = false; // Firebase가 메일 발송을 잠깐 막은 상태
+const AUTO_MAIL_GAP = 10 * 60 * 1000; // 로그인할 때 자동으로 다시 보내는 건 10분에 한 번만
+
+function lastMailAt(email) {
+  try { return Number(localStorage.getItem("onchat-mail:" + email)) || 0; } catch (e) { return 0; }
+}
+function rememberMail(email) {
+  try { localStorage.setItem("onchat-mail:" + email, String(Date.now())); } catch (e) { /* 괜찮음 */ }
+}
+function verifyUrl() {
+  // 링크를 누른 뒤 "계속" 버튼으로 돌아올 주소 (웹 주소일 때만)
+  return location.protocol.startsWith("http") ? { url: location.origin + location.pathname } : undefined;
+}
+
+async function sendVerifyMail(user) {
+  try {
+    try {
+      await sendEmailVerification(user, verifyUrl());
+    } catch (err) {
+      if (err && /continue-uri|unauthorized/.test(err.code || "")) {
+        await sendEmailVerification(user); // 돌아올 주소가 등록 안 됐으면 주소 없이
+      } else {
+        throw err;
+      }
+    }
+  } catch (err) {
+    if (err && err.code === "auth/too-many-requests") mailBlocked = true;
+    throw err;
+  }
+  mailBlocked = false;
+  rememberMail(user.email);
+  startResendCooldown();
+}
+
+// 로그인했는데 인증이 안 된 계정: 최근에 보낸 적 없으면 메일을 새로 보냄
+async function autoResend(user) {
+  if (Date.now() - lastMailAt(user.email) < AUTO_MAIL_GAP) return;
+  try {
+    await sendVerifyMail(user);
+    toast("인증 메일을 새로 보냈어요");
+  } catch (err) {
+    console.warn(err);
+    showLoginMsg(authErrorMessage(err));
+  }
+}
+
+function showVerify(user) {
+  showAuth("verify");
+  $("verify-email").textContent = user.email;
+  startVerifyWatch();
+}
+
+// 3초마다 "링크 눌렀나?" 확인 + 다른 탭(Gmail)에서 돌아오면 바로 확인
+function startVerifyWatch() {
+  stopVerifyWatch();
+  verifyTimer = setInterval(checkVerified, 3000);
+}
+function stopVerifyWatch() {
+  clearInterval(verifyTimer);
+  verifyTimer = null;
+}
+window.addEventListener("focus", () => {
+  if (authMode === "verify" && verifyTimer) checkVerified();
+});
+
+let checking = false;
+async function checkVerified(fromButton = false) {
+  const user = auth.currentUser;
+  if (!user || checking) return;
+  checking = true;
+  try {
+    await user.reload();
+    if (!user.emailVerified) {
+      if (fromButton) {
+        showLoginMsg(
+          mailBlocked
+            ? "아직 인증이 안 됐어요. 메일을 너무 자주 보내서 잠깐 막혔으니 1시간쯤 뒤에 '메일 다시 보내기'를 한 번만 눌러 주세요."
+            : "아직 인증이 안 됐어요. Gmail에서 링크를 눌러 주세요. (스팸함, 'firebaseapp' 검색도 확인)"
+        );
+      }
+      return;
+    }
+    stopVerifyWatch();
+    await user.getIdToken(true); // 인증된 상태를 보안 규칙에도 바로 반영
+    inFlow = true;
+    await afterVerified(user);
+  } catch (err) {
+    console.warn(err);
+    if (fromButton) showLoginMsg(authErrorMessage(err));
+  } finally {
+    inFlow = false;
+    checking = false;
+  }
+}
+$("check-verified-btn").addEventListener("click", () => checkVerified(true));
+
+function startResendCooldown() {
+  clearInterval(resendTimer);
+  let left = 60;
+  const btn = $("resend-btn");
+  btn.disabled = true;
+  btn.textContent = `메일 다시 보내기 (${left})`;
+  resendTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(resendTimer);
+      btn.disabled = false;
+      btn.textContent = "메일 다시 보내기";
+    } else {
+      btn.textContent = `메일 다시 보내기 (${left})`;
+    }
+  }, 1000);
+}
+
+$("resend-btn").addEventListener("click", async () => {
+  const user = auth.currentUser;
+  if (!user) return showWelcome();
+  try {
+    await sendVerifyMail(user);
+    toast("인증 메일을 다시 보냈어요");
+  } catch (err) {
+    console.warn(err);
+    showLoginMsg(authErrorMessage(err));
+  }
+});
+
+/* ---------- 비밀번호 찾기 ---------- */
+$("forgot-btn").addEventListener("click", async () => {
+  const email = $("email").value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail("비밀번호를 받을 Gmail 주소를 먼저 입력해 주세요.", "email");
+  try {
+    await sendPasswordResetEmail(auth, email, verifyUrl());
+  } catch (err) {
+    if (!(err && err.code === "auth/user-not-found")) {
+      console.warn(err);
+      return showLoginMsg(authErrorMessage(err));
+    }
+  }
+  // 가입 여부를 알려주지 않으려고, 결과와 상관없이 같은 안내
+  showLoginMsg(`${email}(으)로 비밀번호 재설정 메일을 보냈어요. (가입된 주소일 때만 와요)`);
+});
+
+/* ---------- 인증 끝난 뒤: 프로필로 들어가기 ---------- */
+async function afterVerified(user) {
+  const acc = await getDoc(doc(db, "accounts", user.uid));
+  if (acc.exists()) {
+    const phone = acc.data().phone;
+    if (loginPhone && loginPhone !== phone) {
+      loginPhone = "";
+      await signOut(auth);
+      showAuth("login");
+      showLoginMsg("이 Gmail에 등록된 전화번호와 달라요.");
+      return;
+    }
+    loginPhone = "";
+    clearPending(user.email);
+    enterMain(phone);
+    return;
+  }
+
+  // 아직 프로필이 없는 계정
+  const pending = readPending(user.email);
+  const phone = loginPhone || (pending && pending.phone) || "";
+  loginPhone = "";
+  if (phone) {
+    const snap = await getDoc(doc(db, "users", phone));
+    const data = snap.exists() ? snap.data() : null;
+    if (data && data.uid && data.uid !== user.uid) {
+      showFinish(pending, "이미 다른 사람이 가입한 전화번호예요. 다른 번호를 입력해 주세요.");
+      return;
+    }
+    // 예전 버전에서 만든 이 번호 프로필 → 닉네임/사진 그대로 이어받기
+    if (data && !data.uid) {
+      await createProfile(user, phone, data.nickname);
+      return;
+    }
+    if (pending && pending.nickname) {
+      await createProfile(user, phone, pending.nickname);
+      return;
+    }
+  }
+  showFinish(pending, "");
+}
+
+function showFinish(pending, msg) {
+  showAuth("finish");
+  if (pending) {
+    $("nickname").value = pending.nickname || "";
+    $("phone").value = formatPhone(pending.phone || "");
+  }
+  if (msg) showLoginMsg(msg);
+}
+
+// 계정 ↔ 번호 연결 + 프로필 만들기 (한 번에 저장)
+async function createProfile(user, phone, nickname) {
+  if (!user) return showWelcome();
+  const ref = doc(db, "users", phone);
+  const snap = await getDoc(ref);
+  const data = snap.exists() ? snap.data() : null;
+  if (data && data.uid && data.uid !== user.uid) {
+    showFinish({ nickname, phone }, "이미 다른 사람이 가입한 전화번호예요.");
+    return;
+  }
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, "accounts", user.uid), { phone, email: user.email, createdAt: serverTimestamp() });
+  if (data) {
+    // 예전 프로필 이어받기: 사진/상태메시지는 그대로, 주인(uid)만 등록
+    batch.set(ref, { phone, uid: user.uid, nickname: data.nickname || nickname }, { merge: true });
+  } else {
+    batch.set(ref, {
+      phone,
+      uid: user.uid,
+      nickname,
+      photo: "",
+      statusMessage: "",
+      createdAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
+  clearPending(user.email);
+  enterMain(phone);
+}
+
+/* ================= 로그인 상태가 바뀔 때마다 (앱 시작 포함) ================= */
+// 새로고침 / 로그아웃 → 여기서 화면을 정함
+localStorage.removeItem("onchat-phone"); // 예전 버전(번호만 입력) 흔적 정리
+
+onAuthStateChanged(auth, async (user) => {
+  // 늦게 도착한 예전 소식은 무시 (지금 로그인 상태와 다르면)
+  const nowUser = auth.currentUser;
+  if ((user && (!nowUser || nowUser.uid !== user.uid)) || (!user && nowUser)) return;
+
+  if (!user) {
+    if (myPhone) {
+      cleanupSession();
+      showWelcome();
+      return;
+    }
+    // 가입/로그인 화면에서 실패해서 로그아웃된 거면 안내 문구를 보여주던 화면 그대로
+    const onForm =
+      !$("login-screen").classList.contains("hidden") &&
+      !$("auth-panel").classList.contains("hidden") &&
+      (authMode === "login" || authMode === "signup");
+    if (!onForm) showWelcome();
+    return;
+  }
+  // 예전 버전(문자 인증/익명 로그인) 계정 → 로그아웃하고 다시 로그인
+  if (!user.email) {
+    await signOut(auth);
+    return;
+  }
+  if (inFlow || myPhone) return; // 가입/로그인 버튼 쪽에서 처리 중이거나 이미 들어와 있음
+
+  try {
+    inFlow = true;
+    await afterVerified(user);
+  } catch (err) {
+    console.warn(err);
+    showWelcome();
+    showLoginMsg("정보를 불러오지 못했어요. (" + (err.code || err.message) + ")");
+  } finally {
+    inFlow = false;
+  }
+});
+
+/* ================= 메인 화면 들어가기 ================= */
+function enterMain(phone) {
+  setTimeout(hideSplash, 6000); // 채팅 목록이 늦어도 6초 뒤엔 보여 줌
+  myPhone = phone;
+  const mySession = ++session;
+  $("login-screen").classList.add("hidden");
+  $("main-screen").classList.remove("hidden");
+  showTab("friends");
+  nudgeGmailPassword();
+
+  // 1) 내 정보 실시간 감시
+  const stopMe = onSnapshot(doc(db, "users", phone), (snap) => {
+    if (!snap.exists()) return;
+    me = snap.data();
+    cacheUser(me);
+    renderMe();
+  });
+
+  // 2) 내 친구 목록 실시간 감시
+  const stopFriends = onSnapshot(
+    collection(db, "users", phone, "friends"),
+    (snap) => {
+      if (mySession !== session) return;
+      const phones = snap.docs.map((d) => d.id);
+      friendSet = new Set(phones);
+      aliases = new Map(
+        snap.docs
+          .map((d) => [d.id, (d.data().alias || "").trim()])
+          .filter(([, a]) => a)
+      );
+      // 친구 프로필은 실시간으로 (사진/이름/상태메시지 바꾸면 바로 반영)
+      phones.forEach(watchUser);
+      rebuildFriends();
+      applyRoomFilter();
+    },
+    (err) => console.error(err)
+  );
+
+  // 3) 내가 들어가 있는 채팅방 목록 실시간 감시
+  roomsLoaded = false;
+  bdayChecked = false;
+  seenUnread.clear();
+  const stopRooms = onSnapshot(
+    query(collection(db, "rooms"), where("members", "array-contains", phone)),
+    async (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+      // 방에 있는 상대들 프로필 미리 읽어두기 (+ 바뀌면 바로 반영)
+      const others = new Set(list.flatMap((r) => r.members).filter((p) => p !== myPhone));
+      others.forEach(watchUser);
+      await Promise.all([...others].map(getUser));
+      if (mySession !== session) return;
+
+      // 대화가 하나라도 있는 방만, 최근 대화 순으로
+      allRooms = list
+        .filter((r) => r.lastAt)
+        .sort((a, b) => b.lastAt - a.lastAt);
+      applyRoomFilter();
+      checkNewMessages();
+      hideSplash();
+      if (!cleanupScheduled) {
+        cleanupScheduled = true;
+        setTimeout(() => cleanupOldPhotos(mySession).catch((e) => console.warn("사진 정리 실패", e)), 15000);
+      }
+    },
+    (err) => console.error(err)
+  );
+
+  // 4) 차단 목록 실시간 감시
+  const stopBlocked = onSnapshot(
+    collection(db, "users", phone, "blocked"),
+    async (snap) => {
+      // 지금 차단 중인 사람 + 예전에 차단했던 기간 (그 사이 온 1:1 메시지는 계속 숨김)
+      const docs = snap.docs.map((d) => ({ phone: d.id, ...d.data() }));
+      blocked = new Map(docs.filter((d) => d.active !== false).map((d) => [d.phone, d.blockedAt || 0]));
+      blockRanges = new Map(
+        docs.map((d) => [
+          d.phone,
+          (d.ranges || []).concat(d.active !== false ? [{ from: d.blockedAt || 0, to: Infinity }] : []),
+        ])
+      );
+      await Promise.all(docs.map((d) => getUser(d.phone)));
+      if (mySession !== session) return;
+      $("blocked-count").textContent = blocked.size ? `${blocked.size}명` : "";
+      applyRoomFilter();
+      renderBlockedList();
+      if (currentRoom && currentRoom.loaded) {
+        renderDmBanner();
+        renderMessages(false);
+      }
+    },
+    (err) => console.error(err)
+  );
+
+  stopListeners = [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startBanWatch(phone)];
+  startPresence();
+  checkPushHealth();
+
+  // 알림을 눌러서 열린 경우 그 방으로
+  if (pendingOpenRoom) {
+    const id = pendingOpenRoom;
+    pendingOpenRoom = null;
+    history.replaceState(null, "", location.pathname);
+    openRoom(id);
+  }
+}
+
+// 차단한 사람과의 1:1 방은 목록에서 숨김
+function applyRoomFilter() {
+  rooms = allRooms.filter((r) => !(r.type === "dm" && blocked.has(dmPartner(r))));
+  renderRooms();
+}
+
+/* ================= 알림 ================= */
+const prefs = {
+  get notify() { return readPref("onchat-notify", "on") === "on"; },
+  get sound() { return readPref("onchat-sound", "on") === "on"; },
+};
+function readPref(key, fallback) {
+  try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
+}
+function writePref(key, on) {
+  try { localStorage.setItem(key, on ? "on" : "off"); } catch (e) { /* 저장 못 해도 이번엔 동작 */ }
+}
+
+function notifySupported() {
+  return "Notification" in window;
+}
+
+function renderNotifySettings() {
+  $("notify-switch").classList.toggle("on", prefs.notify);
+  $("sound-switch").classList.toggle("on", prefs.sound);
+  let sub = "";
+  if (prefs.notify) {
+    if (!notifySupported()) sub = "이 브라우저는 알림 창을 지원하지 않아요 (앱 안 알림만)";
+    else if (Notification.permission === "denied") sub = "브라우저에서 알림이 차단돼 있어요 (주소창 왼쪽 자물쇠에서 허용)";
+    else if (Notification.permission === "default") sub = "눌러서 브라우저 알림 허용하기";
+    else sub = "다른 창을 보고 있어도 알려드려요";
+  }
+  $("notify-sub").textContent = sub;
+}
+
+$("notify-row").addEventListener("click", async () => {
+  // 켜져 있는데 브라우저 허락이 아직이면 → 허락 요청만
+  if (prefs.notify && notifySupported() && Notification.permission === "default") {
+    await Notification.requestPermission();
+    renderNotifySettings();
+    return;
+  }
+  const next = !prefs.notify;
+  writePref("onchat-notify", next);
+  if (next && notifySupported() && Notification.permission === "default") {
+    await Notification.requestPermission();
+  }
+  renderNotifySettings();
+});
+$("sound-row").addEventListener("click", () => {
+  writePref("onchat-sound", !prefs.sound);
+  renderNotifySettings();
+  if (prefs.sound) playDing();
+});
+renderNotifySettings();
+
+// 알림 소리 "띵-동" (파일 없이 브라우저에서 직접 만듦)
+let audioCtx = null;
+function unlockAudio() {
+  // 브라우저는 사용자가 한 번 누르기 전엔 소리를 막아서, 첫 터치 때 준비해 둠
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (!audioCtx || audioUnlocked) return;
+  const done = () => {
+    audioUnlocked = true;
+    sleepAudioSoon(); // 준비만 하고 바로 재움 (켜 두면 배터리를 계속 씀)
+  };
+  if (audioCtx.state === "suspended") audioCtx.resume().then(done).catch(() => {});
+  else done();
+}
+let audioUnlocked = false;
+let audioSleepTimer = null;
+function sleepAudioSoon() {
+  clearTimeout(audioSleepTimer);
+  if (typeof call !== "undefined" && call && call.speaker) return; // 스피커 통화 중엔 계속 켜 둠
+  audioSleepTimer = setTimeout(() => {
+    if (audioCtx && audioCtx.state === "running") audioCtx.suspend().catch(() => {});
+  }, 1000);
+}
+document.addEventListener("pointerdown", unlockAudio);
+document.addEventListener("keydown", unlockAudio);
+
+function playDing() {
+  if (!audioCtx) return;
+  if (audioCtx.state === "suspended") {
+    audioCtx.resume().then(playDing).catch(() => {});
+    return;
+  }
+  sleepAudioSoon();
+  const now = audioCtx.currentTime;
+  [[880, 0], [1320, 0.12]].forEach(([freq, start]) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, now + start);
+    gain.gain.exponentialRampToValueAtTime(0.25, now + start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + start + 0.35);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now + start);
+    osc.stop(now + start + 0.4);
+  });
+}
+
+// 홈 화면 아이콘 숫자 (안 읽은 메시지 수)
+let lastBadge = -1;
+function updateAppBadge() {
+  let total = 0;
+  for (const room of allRooms) {
+    if (room.type === "dm" && blocked.has(dmPartner(room))) continue;
+    total += myUnread(room);
+  }
+  if (total === lastBadge) return;
+  lastBadge = total;
+  try {
+    if ("setAppBadge" in navigator) total > 0 ? navigator.setAppBadge(total).catch(() => {}) : navigator.clearAppBadge().catch(() => {});
+  } catch (e) { /* 지원 안 하는 기기 */ }
+  // 앱이 꺼져 있을 때 알림이 오면 서비스 워커가 이 숫자에서 +1 해요
+  try { caches.open("onchat-badge").then((c) => c.put("/badge", new Response(String(total)))); } catch (e) { /* 괜찮음 */ }
+}
+
+// 방 목록이 바뀔 때마다: 내 안 읽음 수가 늘어난 방 = 새 메시지 도착
+function checkNewMessages() {
+  updateAppBadge();
+  if (!roomsLoaded) { markActiveToday(); setTimeout(() => { if (!bdayChecked) { bdayChecked = true; checkBirthdays(); } }, 2500); loadOutbox(); updateOffline(); setTimeout(flushOutbox, 1500); setTimeout(runScheduled, 2500); setTimeout(maybeShowNews, 800); }
+  const firstTime = !roomsLoaded;
+  roomsLoaded = true;
+  for (const room of allRooms) {
+    const unread = myUnread(room);
+    const before = seenUnread.has(room.id) ? seenUnread.get(room.id) : (firstTime ? unread : 0);
+    seenUnread.set(room.id, unread);
+    if (firstTime || unread <= before) continue;
+    if (room.type === "dm" && blocked.has(dmPartner(room))) continue;
+    if (!room.lastSender || room.lastSender === myPhone) continue;
+    const watching = currentRoom && currentRoom.id === room.id && document.visibilityState === "visible";
+    if (watching) continue;
+    if (isMuted(room)) continue; // 이 방 알림 끔
+    notifyMessage(room);
+  }
+}
+
+async function notifyMessage(room) {
+  if (!prefs.notify) return;
+  const sender = nameOf(room.lastSender);
+  const title = isGroup(room) ? roomTitle(room) : sender;
+  const body = isGroup(room) ? `${sender}: ${room.lastMessage}` : room.lastMessage;
+
+  const hidden = document.visibilityState !== "visible";
+  if (hidden && pushOn() && PUSH_URL) return; // 서버 알림이 따로 옴
+
+  if (prefs.sound) playDing();
+
+  if (!hidden) {
+    showNotice(room, title, body);
+    return;
+  }
+  // 다른 탭/창을 보고 있으면 → 브라우저 알림 창
+  if (notifySupported() && Notification.permission === "granted") {
+    // 홈 화면 앱/폰에선 서비스 워커로 띄워야 함 (누르면 그 방이 열림)
+    try {
+      const reg = canUseSW ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg) {
+        await reg.showNotification(title, { body, tag: room.id, icon: "icon-192.png", data: { roomId: room.id } });
+        return;
+      }
+    } catch (e) {
+      // 아래 방식으로
+    }
+    try {
+      const n = new Notification(title, {
+        body,
+        tag: room.id, // 같은 방 알림은 하나로 합침
+        icon: safeImage(userOf(room.lastSender).photo) || "icon-192.png",
+      });
+      n.onclick = () => {
+        window.focus();
+        openRoom(room.id);
+        n.close();
+      };
+    } catch (e) {
+      // 일부 폰 브라우저는 이 방식의 알림을 지원 안 함 → 소리/배지로만
+    }
+  }
+}
+
+let noticeTimer = null;
+function showNotice(room, title, body) {
+  const box = $("notice");
+  $("notice-avatar").replaceChildren(makeRoomAvatar(room));
+  $("notice-title").textContent = title;
+  $("notice-body").textContent = body;
+  box.dataset.room = room.id;
+  box.classList.remove("hidden");
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => box.classList.add("hidden"), 3500);
+}
+$("notice").addEventListener("click", () => {
+  const id = $("notice").dataset.room;
+  $("notice").classList.add("hidden");
+  if (id) {
+    closeAllModals();
+    openRoom(id);
+  }
+});
+
+// 탭 제목에 안 읽은 수: "(3) OnChat"
+function updateTitle(total) {
+  document.title = total > 0 ? `(${total > 99 ? "99+" : total}) OnChat` : "OnChat";
+}
+
+/* ================= 앱 꺼져도 오는 알림 (웹 푸시) ================= */
+function pushSupported() {
+  return canUseSW && "PushManager" in window && "Notification" in window;
+}
+function pushOn() {
+  return readPref("onchat-push", "off") === "on";
+}
+function isIOS() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent);
+}
+
+function renderPushSettings() {
+  $("push-switch").classList.toggle("on", pushOn());
+  let sub;
+  if (!PUSH_URL) sub = "알림 서버를 아직 연결하지 않았어요";
+  else if (!pushSupported()) sub = isIOS() ? "홈 화면에 추가한 온챗 아이콘으로 열어야 쓸 수 있어요" : "이 브라우저는 지원하지 않아요";
+  else if (Notification.permission === "denied") sub = "알림이 차단돼 있어요 (브라우저/폰 설정에서 허용)";
+  else if (pushOn() && pushBroken) sub = "⚠️ 알림이 끊겼어요. 껐다가 다시 켜 주세요";
+  else sub = pushOn() ? "앱을 꺼도 새 메시지를 알려드려요" : "켜면 앱을 꺼도 카톡처럼 알림이 와요";
+  $("push-sub").textContent = sub;
+  $("push-sub").classList.toggle("warn", !!(pushOn() && pushBroken));
+  const test = $("push-test-row");
+  if (test) test.classList.toggle("hidden", !pushOn());
+}
+
+function b64urlToBytes(str) {
+  const s = str.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(s + "===".slice((s.length + 3) % 4));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+async function pushApi(path, body) {
+  const user = auth.currentUser;
+  if (!PUSH_URL || !user) return null;
+  const token = await user.getIdToken();
+  return fetch(PUSH_URL + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify(body || {}),
+    keepalive: true,
+  });
+}
+
+// 이 기기를 알림 받는 기기로 등록 (askPermission: 버튼 눌렀을 때만 허락 창)
+async function subscribePush(askPermission) {
+  if (!PUSH_URL || !pushSupported()) return false;
+  if (Notification.permission !== "granted") {
+    if (!askPermission) return false;
+    if ((await Notification.requestPermission()) !== "granted") return false;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const key = b64urlToBytes(await (await fetch(PUSH_URL + "/vapid")).text());
+  let sub = await reg.pushManager.getSubscription();
+  // 서버 키가 바뀌었으면 새로 등록
+  if (sub && sub.options && sub.options.applicationServerKey) {
+    const old = new Uint8Array(sub.options.applicationServerKey);
+    if (old.length !== key.length || old.some((b, i) => b !== key[i])) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+  }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  // 같은 기기 주소를 3일 안에 이미 등록했으면 서버에 또 안 씀
+  // (앱 열 때마다 등록하면 알림 서버의 무료 저장 횟수(하루 1000번)를 다 써서 알림이 멈출 수 있음)
+  const mark = "onchat-push-sync:" + myPhone;
+  let last = null;
+  try { last = JSON.parse(localStorage.getItem(mark) || "null"); } catch (e) { last = null; }
+  if (!askPermission && last && last.ep === sub.endpoint && Date.now() - last.at < 3 * 86400000) return true;
+  const res = await pushApi("/subscribe", { subscription: sub.toJSON() });
+  const ok = !!(res && res.ok);
+  if (ok) try { localStorage.setItem(mark, JSON.stringify({ ep: sub.endpoint, at: Date.now() })); } catch (e) { /* 괜찮음 */ }
+  return ok;
+}
+let pushBroken = false;
+$("push-test-row").addEventListener("click", async () => {
+  try {
+    if (Notification.permission !== "granted") {
+      toast("알림 허용이 꺼져 있어요. 폰 설정 → 알림 → OnChat에서 허용해 주세요");
+      return;
+    }
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification("OnChat 알림 테스트", { body: "이게 보이면 이 폰은 알림을 받을 수 있어요 👍", tag: "onchat-test-" + Date.now(), icon: "icon-192.png" });
+    toast("알림을 보냈어요. 위에서 내려와야 해요");
+    checkPushHealth();
+  } catch (err) {
+    console.warn(err);
+    toast("알림을 띄우지 못했어요");
+  }
+});
+// 앱을 열 때: 알림을 켜 뒀는데 폰에서 알림이 끊겼으면 알려 줌
+async function checkPushHealth() {
+  if (!pushOn() || !PUSH_URL || !pushSupported()) { pushBroken = false; renderPushSettings(); return; }
+  let ok = false;
+  try { ok = await subscribePush(false); } catch (e) { console.warn(e); ok = false; }
+  pushBroken = !ok;
+  renderPushSettings();
+  if (pushBroken) {
+    const key = "onchat-push-warn";
+    const today = new Date().toDateString();
+    let shown = "";
+    try { shown = localStorage.getItem(key) || ""; } catch (e) { /* 괜찮음 */ }
+    if (shown !== today) {
+      try { localStorage.setItem(key, today); } catch (e) { /* 괜찮음 */ }
+      setTimeout(() => toast("🔕 앱 꺼진 알림이 끊겼어요. 설정 → 알림에서 다시 켜 주세요"), 2500);
+    }
+  }
+}
+
+async function unsubscribePush() {
+  if (!pushSupported()) return;
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (sub) {
+    await pushApi("/unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  }
+}
+
+$("push-row").addEventListener("click", async () => {
+  if (!PUSH_URL) {
+    toast("알림 서버 주소가 아직 연결되지 않았어요");
+    return;
+  }
+  if (!pushSupported()) {
+    toast(isIOS() ? "홈 화면에 추가한 온챗 아이콘으로 열어서 켜 주세요" : "이 브라우저는 앱 꺼진 알림을 지원하지 않아요");
+    return;
+  }
+  const row = $("push-row");
+  row.disabled = true;
+  try {
+    if (pushOn()) {
+      await unsubscribePush();
+      writePref("onchat-push", false);
+      toast("앱 꺼진 알림을 껐어요");
+    } else if (await subscribePush(true)) {
+      pushBroken = false;
+      writePref("onchat-push", true);
+      toast("이제 앱을 꺼도 알림이 와요 🔔");
+    } else {
+      toast(Notification.permission === "denied" ? "알림이 차단돼 있어요. 설정에서 허용해 주세요" : "알림을 켜지 못했어요");
+    }
+  } catch (err) {
+    console.warn(err);
+    toast("알림을 켜지 못했어요");
+  } finally {
+    row.disabled = false;
+    renderPushSettings();
+  }
+});
+setTimeout(renderPushSettings, 0); // 아래쪽 설정(서비스 워커)이 준비된 뒤에 그림
+
+// 메시지 보낸 뒤: 받는 사람들 폰으로 알림 보내 달라고 서버에 부탁 (실패해도 채팅엔 영향 없음)
+function requestPush(roomId, room, kind) {
+  if (!PUSH_URL) return;
+  const skip = kind === "call" ? [] : ((room && room.members) || []).filter((p) => {
+    if (p === myPhone) return false;
+    if (room.muted && room.muted[p]) return true; // 그 사람이 이 방 알림을 끔
+    const pr = presence.get(p);
+    return pr && pr.online && (pr.conns || []).some(isWatchingValue);
+  });
+  pushApi("/notify", { roomId, skip, kind: kind || "", appUrl: location.origin + location.pathname }).catch(() => {});
+}
+
+/* ================= 차단 ================= */
+async function blockUser(user) {
+  if (!confirm(`${user.nickname}님을 차단할까요?\n차단하면 친구 목록에서 빠지고, 1:1 메시지를 받지 않아요.`)) return false;
+  const batch = writeBatch(db);
+  batch.set(doc(db, "users", myPhone, "blocked", user.phone), { active: true, blockedAt: Date.now() }, { merge: true });
+  batch.delete(doc(db, "users", myPhone, "friends", user.phone));
+  try {
+    await batch.commit();
+    toast(`${user.nickname}님을 차단했어요`);
+    return true;
+  } catch (err) {
+    console.error(err);
+    toast("차단하지 못했어요");
+    return false;
+  }
+}
+
+async function unblockUser(user) {
+  const now = Date.now();
+  const from = blocked.get(user.phone) || 0;
+  try {
+    // 지우지 않고 "차단했던 기간"으로 남겨서, 그동안 온 메시지가 다시 나타나지 않게
+    await updateDoc(doc(db, "users", myPhone, "blocked", user.phone), {
+      active: false,
+      ranges: arrayUnion({ from, to: now }),
+    });
+    // 차단 중에 쌓인 안 읽음 숫자는 0으로
+    const dmId = [myPhone, user.phone].sort().join("_");
+    const dmRoom = allRooms.find((r) => r.id === dmId);
+    if (dmRoom && dmRoom.members.includes(myPhone) && myUnread(dmRoom) > 0) {
+      await updateDoc(doc(db, "rooms", dmId), {
+        [`unread.${myPhone}`]: 0,
+        [`lastRead.${myPhone}`]: Math.max(now, dmRoom.lastAt || 0),
+      });
+    }
+    toast(`${user.nickname}님 차단을 해제했어요`);
+    return true;
+  } catch (err) {
+    console.error(err);
+    toast("차단을 해제하지 못했어요");
+    return false;
+  }
+}
+
+function renderBlockedList() {
+  const list = $("blocked-list");
+  if (blocked.size === 0) {
+    list.replaceChildren(el("p", "empty", "차단한 친구가 없어요."));
+    return;
+  }
+  const people = [...blocked.keys()].map(userOf).sort((a, b) => a.nickname.localeCompare(b.nickname, "ko"));
+  list.replaceChildren(
+    ...people.map((u) => {
+      const row = el("div", "pick-row");
+      const btn = el("button", "btn sm ghost", "차단 해제");
+      btn.addEventListener("click", () => unblockUser(u));
+      row.append(makeAvatar(u), el("div", "name", u.nickname), btn);
+      return row;
+    })
+  );
+}
+$("blocked-row").addEventListener("click", () => {
+  renderBlockedList();
+  openModal("blocked-modal");
+});
+
+/* ================= 친구 목록 그리기 ================= */
+function makePersonRow(user, { isMe = false } = {}) {
+  const row = el("div", isMe ? "person me" : "person");
+  if (!isMe && isOnline(user.phone)) row.classList.add("online");
+  const info = el("div", "info");
+  info.appendChild(el("div", "name", user.nickname));
+
+  const subText = isMe
+    ? user.statusMessage || formatPhone(user.phone)
+    : user.statusMessage || "";
+  if (subText) info.appendChild(el("div", "sub", subText));
+
+  row.append(makeAvatar(user), info);
+  row.addEventListener("click", () => openProfile(isMe ? me : user, isMe));
+  return row;
+}
+
+function renderMe() {
+  $("my-row").replaceChildren(makePersonRow(me, { isMe: true }));
+  $("settings-me").replaceChildren(makePersonRow(me, { isMe: true }));
+}
+
+function renderFriends() {
+  if (currentRoom && currentRoom.loaded) renderDmBanner();
+  const list = $("friend-list");
+  const q = $("friend-search").value.trim().toLowerCase();
+  renderBdayBox();
+  if (q) {
+    // 이름이나 상태메시지에 검색어가 들어간 친구만
+    const found = friends.filter((f) => (f.nickname + " " + (f.realNickname || "") + " " + (f.statusMessage || "")).toLowerCase().includes(q));
+    $("friend-title").textContent = `검색 결과 ${found.length}`;
+    list.replaceChildren(...(found.length ? found.map((f) => makePersonRow(f)) : [el("p", "empty", "찾는 친구가 없어요.")]));
+    return;
+  }
+  $("friend-title").textContent = `친구 ${friends.length}`;
+
+  if (friends.length === 0) {
+    const empty = el("p", "empty");
+    empty.append("아직 친구가 없어요.", el("br"), "오른쪽 위 버튼으로 친구를 추가해 보세요.");
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...friends.map((f) => makePersonRow(f)));
+  renderBdayBox();
+  if (!bdayChecked && roomsLoaded) { bdayChecked = true; checkBirthdays(); }
+}
+
+$("friend-search").addEventListener("input", renderFriends);
+$("room-search").addEventListener("input", renderRooms);
+
+/* ================= 친구 추가 ================= */
+$("open-add-friend").addEventListener("click", () => {
+  $("search-form").reset();
+  $("search-result").replaceChildren();
+  openModal("add-friend-modal");
+  setTimeout(() => $("search-phone").focus(), 50);
+});
+
+function showSearchMsg(text) {
+  $("search-result").replaceChildren(el("p", "result-msg", text));
+}
+
+$("search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const phone = onlyDigits($("search-phone").value);
+
+  if (!isValidPhone(phone)) {
+    showSearchMsg("전화번호를 다시 확인해 주세요.");
+    return;
+  }
+  // 경우 1: 내 번호
+  if (phone === myPhone) {
+    showSearchMsg("내 번호예요.");
+    return;
+  }
+
+  showSearchMsg("찾는 중...");
+  try {
+    const snap = await getDoc(doc(db, "users", phone));
+
+    // 경우 2: 가입 안 한 번호
+    if (!snap.exists()) {
+      showSearchMsg("OnChat에 가입하지 않은 번호예요.");
+      return;
+    }
+
+    const user = snap.data();
+    const card = el("div", "result-card");
+    const info = el("div", "info");
+    info.append(el("div", "name", user.nickname), el("div", "sub", formatPhone(user.phone)));
+
+    const btn = el("button", "btn");
+    if (blocked.has(phone)) {
+      // 경우 5: 내가 차단한 사람
+      btn.textContent = "차단 해제";
+      btn.className = "btn ghost";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        if (await unblockUser(user)) closeModal("add-friend-modal");
+        btn.disabled = false;
+      });
+    } else if (friendSet.has(phone)) {
+      // 경우 3: 이미 친구
+      btn.textContent = "이미 친구예요";
+      btn.disabled = true;
+    } else {
+      // 경우 4: 추가 가능
+      btn.textContent = "친구 추가";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "추가 중...";
+        try {
+          await setDoc(doc(db, "users", myPhone, "friends", phone), {
+            addedAt: serverTimestamp(),
+          });
+          btn.textContent = "추가 완료";
+          toast(`${user.nickname}님을 친구로 추가했어요`);
+          setTimeout(() => closeModal("add-friend-modal"), 600);
+        } catch (err) {
+          console.error(err);
+          btn.disabled = false;
+          btn.textContent = "친구 추가";
+          toast("추가에 실패했어요");
+        }
+      });
+    }
+
+    card.append(makeAvatar(user), info, btn);
+    $("search-result").replaceChildren(card);
+  } catch (err) {
+    console.error(err);
+    showSearchMsg("검색에 실패했어요. 잠시 후 다시 해주세요.");
+  }
+});
+
+/* ================= 프로필 배경 ================= */
+// 저장 형태: "" (기본) / "preset:이름" / "data:image/jpeg;base64,..." (내 사진)
+const BG_PRESETS = {
+  sunset: { name: "노을", css: "linear-gradient(170deg, #FFC37A 0%, #FF8A4C 55%, #E8603C 100%)" },
+  pastel: { name: "파스텔", css: "linear-gradient(170deg, #FFF1E0, #FFD3B0)" },
+  night: { name: "밤 노을", css: "radial-gradient(120% 70% at 50% 110%, #FF9F43 0%, #7A3E2B 35%, #1E1F2E 75%)" },
+  dots: { name: "물방울", css: "radial-gradient(#FFB36B 2.6px, transparent 3px) 0 0 / 22px 22px, #FFF6EC" },
+  check: {
+    name: "체크",
+    css: "linear-gradient(45deg, #FFE1BF 25%, transparent 25%, transparent 75%, #FFE1BF 75%) 0 0 / 36px 36px, linear-gradient(45deg, #FFE1BF 25%, transparent 25%, transparent 75%, #FFE1BF 75%) 18px 18px / 36px 36px, #FFF4E6",
+  },
+  mint: { name: "민트", css: "linear-gradient(170deg, #C9F0E1, #FFE6CC)" },
+  logo: {
+    name: "온챗",
+    css: `url("data:image/svg+xml,${encodeURIComponent(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 300'><text x='-12' y='200' font-family='Arial,sans-serif' font-size='150' font-weight='900' fill='#FFE4C8' transform='rotate(-12 100 150)'>On</text></svg>"
+    )}") center / cover no-repeat, #FFF8F0`,
+  },
+};
+const BG_DEFAULT = "linear-gradient(170deg, #A7B4C2, #7D8B99)";
+
+function bgCss(bg) {
+  if (typeof bg === "string" && bg.startsWith("preset:")) {
+    const preset = BG_PRESETS[bg.slice(7)];
+    if (preset) return preset.css;
+  }
+  const photo = safeImage(bg);
+  if (photo) return `url("${photo}") center / cover no-repeat`;
+  return BG_DEFAULT;
+}
+
+function paintBg(node, bg) {
+  node.style.background = bgCss(bg);
+}
+
+/* ================= 프로필 팝업 ================= */
+let profileShown = null; // 지금 보고 있는 프로필 (사진 크게 보기용)
+let profileIsMe = false;
+
+function refreshProfileView() {
+  if (!profileShown) return;
+  const fresh = profileIsMe ? me : userOf(profileShown.phone);
+  if (fresh) openProfile(fresh, profileIsMe);
+}
+
+$("pf-alias").addEventListener("click", async () => {
+  const user = profileShown;
+  if (!user || !friendSet.has(user.phone)) return;
+  const now = aliases.get(user.phone) || "";
+  const real = user.realNickname || user.nickname;
+  const input = prompt(`${real}님의 이름을 나한테만 보이게 바꿔요.\n(비우면 원래 이름으로)`, now || real);
+  if (input === null) return;
+  const alias = input.trim().slice(0, 20);
+  try {
+    await setDoc(doc(db, "users", myPhone, "friends", user.phone), { alias: alias === real ? "" : alias }, { merge: true });
+    toast(alias && alias !== real ? "친구 이름을 바꿨어요" : "원래 이름으로 돌렸어요");
+  } catch (err) {
+    console.error(err);
+    toast("이름을 바꾸지 못했어요");
+  }
+});
+
+function openProfile(user, isMe) {
+  // 친구는 최신 프로필 + 내가 정한 이름으로
+  if (!isMe && user && user.phone) user = userInfo.has(user.phone) ? userOf(user.phone) : withAlias(user);
+  profileShown = user;
+  profileIsMe = isMe;
+  const alias = !isMe && aliases.get(user.phone);
+  $("pf-alias").classList.toggle("hidden", isMe || !friendSet.has(user.phone));
+  $("pf-real").classList.toggle("hidden", !alias);
+  $("pf-real").textContent = alias ? `원래 이름: ${user.realNickname || ""}` : "";
+  paintBg($("pv-bg"), user.bg);
+  renderStickers($("pv-stickers"), user.bgStickers, false);
+  paintAvatar($("pf-avatar"), user);
+  $("pf-name").textContent = user.nickname;
+  $("pf-status").textContent = user.statusMessage || "";
+  {
+    const bd = $("pf-bday");
+    const isToday = !user.official && bdayValid(user.birthday) && user.birthday === todayMD();
+    bd.className = "pf-bday" + (isToday ? " today" : "");
+    bd.textContent = isToday ? (isMe ? "🎂 오늘은 내 생일!" : "🎂 오늘 생일이에요!") : (bdayValid(user.birthday) && !user.official ? `🎂 ${bdayText(user.birthday)}` : "");
+    bd.classList.toggle("hidden", !bd.textContent);
+    if (isToday && !isMe) setTimeout(confetti, 200);
+    if (isMe && !user.official) showMyVisits(); else { $("pv-visits").classList.add("hidden"); recordVisit(user.phone); }
+  }
+  $("pf-phone").textContent = user.official ? "010-onchat · 공식" : formatPhone(user.phone);
+  loadLikes(user, isMe);
+
+  const actions = $("pf-actions");
+  actions.replaceChildren();
+
+  if (!isMe && !user.official && user.phone && user.birthday === todayMD()) {
+    const cb = el("button", "btn", "🎉 생일 축하하기");
+    cb.addEventListener("click", () => celebrate(user));
+    actions.append(cb);
+  }
+  if (!isMe && !user.official && user.phone) {
+    setTimeout(async () => {
+      if (creatorMode) {
+        const b = await isBanned(user.phone);
+        const bb = el("button", "btn danger", b ? "✅ 정지 해제" : "🚫 정지");
+        bb.addEventListener("click", () => { closeModal("profile-modal"); b ? unban(user.phone, user.nickname) : openBan(user.phone, user.nickname, ""); });
+        actions.append(bb);
+      } else {
+        const rp = el("button", "btn ghost report-btn", "🚨 신고");
+        rp.addEventListener("click", () => { closeModal("profile-modal"); openReport({ target: user.phone }); });
+        actions.append(rp);
+      }
+    }, 0);
+  }
+  if (user.official) {
+    const chat = el("button", "btn", creatorMode ? "문의함" : "1:1 채팅");
+    chat.addEventListener("click", () => { closeModal("profile-modal"); openOc(); });
+    actions.append(chat);
+    if (safeYoutube(user.youtube)) {
+      const yt = el("button", "btn yt-btn", "▶ 유튜브");
+      yt.addEventListener("click", openYoutube);
+      actions.append(yt);
+    }
+    if (creatorMode) {
+      const edit = el("button", "btn ghost", "프로필 편집");
+      edit.addEventListener("click", () => { closeModal("profile-modal"); openOcEdit(); });
+      actions.append(edit);
+    }
+  } else if (isMe) {
+    const edit = el("button", "btn ghost", "프로필 편집");
+    edit.addEventListener("click", () => {
+      closeModal("profile-modal");
+      openEditProfile();
+    });
+    actions.append(edit);
+  } else if (blocked.has(user.phone)) {
+    const unblock = el("button", "btn ghost", "차단 해제");
+    unblock.addEventListener("click", async () => {
+      if (await unblockUser(user)) closeModal("profile-modal");
+    });
+    actions.append(unblock);
+  } else {
+    const chat = el("button", "btn", "1:1 채팅");
+    chat.addEventListener("click", () => {
+      closeModal("profile-modal");
+      openDm(user);
+    });
+    actions.append(chat);
+    if (talkSupported()) {
+      const talk = el("button", "btn ghost", "톡챗");
+      talk.addEventListener("click", async () => {
+        closeModal("profile-modal");
+        await openDm(user);
+        startCall(user.phone);
+      });
+      actions.append(talk);
+    }
+
+    const block = el("button", "btn danger", "차단");
+    block.addEventListener("click", async () => {
+      if (await blockUser(user)) closeModal("profile-modal");
+    });
+
+    if (!friendSet.has(user.phone)) {
+      actions.append(block);
+    } else {
+      const remove = el("button", "btn danger", "친구 삭제");
+      remove.addEventListener("click", async () => {
+        if (!confirm(`${user.nickname}님을 친구에서 삭제할까요?`)) return;
+        try {
+          await deleteDoc(doc(db, "users", myPhone, "friends", user.phone));
+          closeModal("profile-modal");
+          toast("친구를 삭제했어요");
+        } catch (err) {
+          console.error(err);
+          toast("삭제에 실패했어요");
+        }
+      });
+      actions.append(remove, block);
+    }
+  }
+
+  openModal("profile-modal");
+}
+
+$("pf-avatar").addEventListener("click", () => {
+  const photo = profileShown && safeImage(profileShown.photo);
+  if (photo) openViewer(photo);
+});
+$("pv-bg").addEventListener("click", () => {
+  const photo = profileShown && safeImage(profileShown.bg);
+  if (photo) openViewer(photo);
+});
+
+/* ================= 프로필 편집 ================= */
+let editPhoto = ""; // 편집 중인 사진 (저장 누르기 전까지는 여기만 바뀜)
+let editBg = "";    // 편집 중인 배경
+
+function openEditProfile() {
+  editPhoto = me.photo || "";
+  editBg = me.bg || "";
+  editStickers = cleanStickers(me.bgStickers);
+  $("edit-nickname").value = me.nickname;
+  $("edit-status").value = me.statusMessage || "";
+  fillBdaySelects(me.birthday || "");
+  refreshEditAvatar();
+  renderBgPicker();
+  renderDecoGrid();
+  openModal("edit-modal");
+}
+
+let editorBackup = null;
+$("open-bg-editor").addEventListener("click", () => {
+  editorBackup = { bg: editBg, stickers: editStickers.map((x) => ({ ...x })) };
+  paintAvatar($("be-avatar"), { nickname: $("edit-nickname").value || me.nickname, photo: editPhoto });
+  $("be-name").textContent = $("edit-nickname").value || me.nickname;
+  decoPack = "bg";
+  renderDecoGrid();
+  renderDeco();
+  openModal("bg-editor");
+});
+$("be-done").addEventListener("click", () => {
+  editorBackup = null;
+  closeModal("bg-editor");
+  toast("아래 '저장'을 누르면 적용돼요");
+});
+// 취소(또는 닫기) → 열기 전으로 되돌림
+$("be-cancel").addEventListener("click", () => {
+  if (editorBackup) {
+    editBg = editorBackup.bg;
+    editStickers = editorBackup.stickers;
+    editorBackup = null;
+    renderBgPicker();
+  }
+});
+
+// 배경 고르기: 기본 + 7가지 + 내 사진
+function renderBgPicker() {
+  const tiles = [];
+  const add = (value, label, css, cls = "") => {
+    const t = el("button", "bg-tile " + cls);
+    t.type = "button";
+    t.dataset.bg = value;
+    t.title = label;
+    t.setAttribute("aria-label", label);
+    if (css) t.style.background = css;
+    if (cls !== "upload") t.appendChild(el("span", "lbl", label));
+    else t.textContent = "📷";
+    t.classList.toggle("on", cls !== "upload" && (value === editBg || (value === "photo" && safeImage(editBg) !== "")));
+    t.addEventListener("click", () => {
+      if (value === "photo") {
+        $("edit-bg-input").click();
+        return;
+      }
+      editBg = value;
+      renderBgPicker();
+    });
+    tiles.push(t);
+  };
+  add("photo", "내 사진 올리기", "", "upload");
+  if (safeImage(editBg)) add("photo", "내 사진", bgCss(editBg));
+  add("", "기본", BG_DEFAULT);
+  for (const [id, preset] of Object.entries(BG_PRESETS)) add("preset:" + id, preset.name, preset.css);
+  $("bg-picker").replaceChildren(...tiles);
+  renderDeco();
+}
+
+/* ---------- 배경 꾸미기: 이모티콘 붙이기 ---------- */
+// 저장 형태: bgStickers = [{ e: "oni/hi" 또는 "😀", x: 0~100(%), y: 0~100(%) }] 최대 6개
+const MAX_STICKERS = 6;
+let editStickers = [];
+let decoPack = "bg";
+
+function clampPct(v) {
+  v = Number(v);
+  return Number.isFinite(v) ? Math.min(95, Math.max(5, Math.round(v * 10) / 10)) : 50;
+}
+// 이상한 값은 버림 (앱에 있는 이모티콘/이모지만)
+function cleanStickers(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((s) => s && typeof s.e === "string" && (emoticonOf(s.e) || EMOJI_LIST.includes(s.e)))
+    .slice(0, MAX_STICKERS)
+    .map((s) => ({ e: s.e, x: clampPct(s.x), y: clampPct(s.y) }));
+}
+
+function renderStickers(layer, list, editable) {
+  const items = editable ? list : cleanStickers(list);
+  layer.replaceChildren(
+    ...items.map((s, i) => {
+      const isEmo = !!emoticonOf(s.e);
+      const n = el("div", "stk" + (isEmo ? "" : " emoji"));
+      n.style.left = s.x + "%";
+      n.style.top = s.y + "%";
+      if (isEmo) n.appendChild(emoticonImg(s.e));
+      else n.appendChild(document.createTextNode(s.e));
+      if (editable) {
+        const x = el("button", "x", "✕");
+        x.type = "button";
+        x.setAttribute("aria-label", "떼기");
+        x.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        x.addEventListener("click", () => {
+          editStickers.splice(i, 1);
+          renderDeco();
+        });
+        n.appendChild(x);
+        makeDraggable(n, s);
+      }
+      return n;
+    })
+  );
+}
+
+function makeDraggable(node, s) {
+  node.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    const box = $("deco-layer").getBoundingClientRect();
+    // 아래 고르는 칸 밑으로는 못 들어가게 (들어가면 다시 못 잡음)
+    const panel = document.querySelector(".be-panel").getBoundingClientRect();
+    const maxY = ((panel.top - box.top) / box.height) * 100 - 4;
+    try { node.setPointerCapture(ev.pointerId); } catch (e) { /* 괜찮음 */ }
+    const move = (e) => {
+      s.x = clampPct(((e.clientX - box.left) / box.width) * 100);
+      s.y = Math.min(clampPct(((e.clientY - box.top) / box.height) * 100), Math.round(maxY * 10) / 10);
+      node.style.left = s.x + "%";
+      node.style.top = s.y + "%";
+    };
+    const up = () => {
+      node.removeEventListener("pointermove", move);
+      node.removeEventListener("pointerup", up);
+      node.removeEventListener("pointercancel", up);
+    };
+    node.addEventListener("pointermove", move);
+    node.addEventListener("pointerup", up);
+    node.addEventListener("pointercancel", up);
+  });
+}
+
+function renderDeco() {
+  paintBg($("deco-bg"), editBg);
+  renderStickers($("deco-layer"), editStickers, true);
+  paintBg($("bg-thumb"), editBg);
+  renderStickers($("bg-thumb-layer"), editStickers, false);
+  $("deco-count").textContent = `${editStickers.length} / ${MAX_STICKERS}`;
+  $("deco-clear").classList.toggle("hidden", editStickers.length === 0);
+}
+
+function addSticker(e) {
+  if (editStickers.length >= MAX_STICKERS) {
+    toast(`이모티콘은 ${MAX_STICKERS}개까지 붙일 수 있어요`);
+    return;
+  }
+  // 이름/버튼이 있는 아래쪽은 피해서 위쪽에 랜덤으로
+  editStickers.push({ e, x: clampPct(20 + Math.random() * 60), y: clampPct(18 + Math.random() * 35) });
+  renderDeco();
+}
+
+function renderDecoGrid() {
+  document.querySelectorAll(".deco-tab").forEach((t) => t.classList.toggle("on", t.dataset.pack === decoPack));
+  const grid = $("deco-grid");
+  $("bg-picker").classList.toggle("hidden", decoPack !== "bg");
+  grid.classList.toggle("hidden", decoPack === "bg");
+  if (decoPack === "bg") return;
+  grid.classList.toggle("emoji", decoPack === "emoji");
+  const btn = (label, child, value) => {
+    const b = el("button");
+    b.type = "button";
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.appendChild(child);
+    b.addEventListener("click", () => addSticker(value));
+    return b;
+  };
+  if (decoPack === "emoji") {
+    grid.replaceChildren(...EMOJI_LIST.map((e) => btn(e, document.createTextNode(e), e)));
+  } else {
+    grid.replaceChildren(
+      ...Object.entries((EMOTICONS[decoPack] || EMOTICONS.oni).items).map(([key, item]) =>
+        btn(item.name, emoticonImg(decoPack + "/" + key), decoPack + "/" + key))
+    );
+  }
+}
+
+document.querySelectorAll(".deco-tab").forEach((t) =>
+  t.addEventListener("click", () => {
+    decoPack = t.dataset.pack;
+    renderDecoGrid();
+  })
+);
+$("deco-clear").addEventListener("click", () => {
+  editStickers = [];
+  renderDeco();
+});
+
+$("edit-bg-input").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    // 배경은 화면 전체라 프로필 사진보다 크게, 그래도 프로필 문서(1MB)에 들어가게
+    editBg = await compressImage(file, { maxSide: 1080, quality: 0.75, maxBytes: 350000 });
+    renderBgPicker();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+function refreshEditAvatar() {
+  paintAvatar($("edit-avatar"), { nickname: $("edit-nickname").value || me.nickname, photo: editPhoto });
+  $("edit-photo-reset").classList.toggle("hidden", !editPhoto);
+}
+
+$("edit-nickname").addEventListener("input", refreshEditAvatar);
+$("edit-cam").addEventListener("click", () => $("edit-photo-input").click());
+$("edit-avatar").addEventListener("click", () => $("edit-photo-input").click());
+
+$("edit-photo-input").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = ""; // 같은 사진 다시 골라도 동작하게
+  if (!file) return;
+  try {
+    // 프로필은 작게 (여기저기 반복해서 보이니까)
+    editPhoto = await compressImage(file, { maxSide: 400, quality: 0.8, maxBytes: 150000 });
+    refreshEditAvatar();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("edit-photo-reset").addEventListener("click", () => {
+  editPhoto = "";
+  refreshEditAvatar();
+});
+
+$("edit-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nickname = $("edit-nickname").value.trim();
+  const statusMessage = $("edit-status").value.trim();
+  if (!nickname) {
+    toast("닉네임을 입력해 주세요");
+    return;
+  }
+
+  $("edit-save").disabled = true;
+  try {
+    const birthday = readBdaySelects();
+    if (birthday === null) { toast("없는 날짜예요. 생일을 다시 골라 주세요"); return; }
+    await updateDoc(doc(db, "users", myPhone), { nickname, statusMessage, photo: editPhoto, bg: editBg, bgStickers: cleanStickers(editStickers), birthday });
+    closeModal("edit-modal");
+    toast("프로필을 저장했어요");
+  } catch (err) {
+    console.error(err);
+    toast("저장에 실패했어요");
+  } finally {
+    $("edit-save").disabled = false;
+  }
+});
+
+/* ================= 시간 표시 ================= */
+function sameDay(a, b) {
+  return a.toDateString() === b.toDateString();
+}
+
+// 말풍선 옆: "오후 3:05"
+function formatTime(ms) {
+  return new Date(ms).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+}
+
+// 날짜 구분선: "2026년 10월 24일 토요일"
+function formatDay(ms) {
+  return new Date(ms).toLocaleDateString("ko-KR", {
+    year: "numeric", month: "long", day: "numeric", weekday: "long",
+  });
+}
+
+// 채팅 목록: 오늘이면 시간, 어제면 "어제", 그 외 날짜
+function formatListTime(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+
+  if (sameDay(d, now)) return formatTime(ms);
+  if (sameDay(d, yesterday)) return "어제";
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  return d.toLocaleDateString("ko-KR");
+}
+
+/* ================= 채팅방 공통 ================= */
+function otherMembers(room) {
+  return room.members.filter((p) => p !== myPhone);
+}
+
+function isGroup(room) {
+  return room.type === "group";
+}
+
+function roomTitle(room) {
+  if (room.name) return room.name;
+  const others = otherMembers(room);
+  if (others.length === 0) return isGroup(room) ? "대화상대 없음" : nameOf(dmPartner(room));
+  return others.map(nameOf).join(", ");
+}
+
+// 1:1 방의 상대 (상대가 나갔어도 방 번호로 알 수 있음)
+function dmPartner(room) {
+  return room.id.split("_").find((p) => p !== myPhone) || myPhone;
+}
+
+function myUnread(room) {
+  return (room.unread && room.unread[myPhone]) || 0;
+}
+
+// 단톡방은 최대 4명 얼굴 모자이크, 1:1은 상대 얼굴
+function makeRoomAvatar(room) {
+  if (!isGroup(room)) return makeAvatar(userOf(dmPartner(room)));
+  const people = otherMembers(room).slice(0, 4);
+  if (people.length <= 1) return makeAvatar(userOf(people[0] || myPhone));
+  const box = el("div", `group-avatar n${people.length}`);
+  people.forEach((p) => box.appendChild(makeAvatar(userOf(p))));
+  return box;
+}
+
+// 제목 + 인원수 (단톡방만)
+function fillTitle(node, room) {
+  node.replaceChildren(roomTitle(room));
+  if (isGroup(room)) node.appendChild(el("span", "count", String(room.members.length)));
+}
+
+/* ================= 채팅 목록 ================= */
+function renderRooms() {
+  const list = $("room-list");
+
+  // 탭바 배지: 안 읽은 메시지 총합
+  const total = rooms.reduce((sum, r) => sum + myUnread(r), 0);
+  const badge = $("chat-tab-badge");
+  badge.textContent = total > 99 ? "99+" : total;
+  badge.classList.toggle("hidden", total === 0);
+  updateTitle(total);
+
+  if (rooms.length === 0) {
+    const empty = el("p", "empty");
+    empty.append("아직 대화가 없어요.", el("br"), "오른쪽 위 버튼이나 친구 프로필에서 대화를 시작해 보세요.");
+    list.replaceChildren(empty);
+    return;
+  }
+
+  // 채팅방 이름이나 마지막 메시지로 검색
+  const q = $("room-search").value.trim().toLowerCase();
+  const filtered = q ? rooms.filter((r) => (roomTitle(r) + " " + (r.lastMessage || "")).toLowerCase().includes(q)) : rooms;
+  // 고정한 방은 맨 위 (나중에 고정한 게 위), 나머지는 최근 대화 순
+  const shown = [...filtered].sort((a, b) => {
+    const pa = (a.pinned && a.pinned[myPhone]) || 0;
+    const pb = (b.pinned && b.pinned[myPhone]) || 0;
+    if (pa || pb) return pb - pa;
+    return (b.lastAt || 0) - (a.lastAt || 0);
+  });
+  if (q && shown.length === 0) {
+    list.replaceChildren(el("p", "empty", "찾는 채팅방이 없어요."));
+    return;
+  }
+
+  list.replaceChildren(
+    ...shown.map((room) => {
+      const row = el("div", isPinned(room) ? "room-row pinned" : "room-row");
+
+      const info = el("div", "info");
+      const name = el("div", "name");
+      fillTitle(name, room);
+      if (isPinned(room)) name.appendChild(el("span", "room-pin", "📌"));
+      if (isMuted(room)) name.appendChild(el("span", "room-mute", "🔕"));
+      info.append(name, el("div", "last", room.lastMessage));
+
+      const side = el("div", "side");
+      side.append(el("div", "time", formatListTime(room.lastAt)));
+      const unread = myUnread(room);
+      if (unread > 0) side.append(el("div", "badge", unread > 99 ? "99+" : String(unread)));
+
+      row.append(makeRoomAvatar(room), info, side);
+      row.addEventListener("click", () => openRoom(room.id));
+      return row;
+    })
+  );
+}
+
+/* ================= 1:1 채팅 시작 ================= */
+// 1:1 방 번호는 두 사람 번호를 정렬해서 붙임 → 누가 먼저 열어도 같은 방
+async function openDm(friend) {
+  const pair = [myPhone, friend.phone].sort();
+  const id = pair.join("_");
+  const ref = doc(db, "rooms", id);
+  const now = Date.now();
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        type: "dm",
+        members: pair,
+        lastMessage: "",
+        lastAt: 0,
+        lastSender: "",
+        lastRead: {},
+        unread: {},
+        joinedAt: { [pair[0]]: now, [pair[1]]: now },
+        createdAt: serverTimestamp(),
+      });
+    } else if (!snap.data().members.includes(myPhone)) {
+      // 예전에 내가 나갔던 방 → 다시 들어감 (예전 대화는 안 보임)
+      await updateDoc(ref, {
+        members: arrayUnion(myPhone),
+        [`joinedAt.${myPhone}`]: now,
+        [`lastRead.${myPhone}`]: now,
+        [`unread.${myPhone}`]: 0,
+      });
+    }
+    cacheUser(friend);
+    openRoom(id);
+  } catch (err) {
+    console.error(err);
+    toast("채팅방을 열지 못했어요");
+  }
+}
+
+/* ================= 친구 선택 창 (단톡 만들기 / 초대) ================= */
+let pickMode = null;       // "create" | "invite"
+let picked = new Set();
+
+function openPicker(mode) {
+  pickMode = mode;
+  picked = new Set();
+  const inRoom = mode === "invite" ? new Set(currentRoom.members) : new Set();
+
+  $("pick-title").textContent = mode === "create" ? "대화상대 선택" : "대화상대 초대";
+  $("pick-name").value = "";
+  $("pick-name").classList.toggle("hidden", mode !== "create");
+
+  const list = $("pick-list");
+  if (friends.length === 0) {
+    list.replaceChildren(el("p", "empty", "먼저 친구를 추가해 주세요."));
+  } else {
+    list.replaceChildren(
+      ...friends.map((f) => {
+        const row = el("div", "pick-row");
+        const name = el("div", "name", f.nickname);
+        row.append(makeAvatar(f), name);
+
+        if (inRoom.has(f.phone)) {
+          row.classList.add("disabled");
+          row.appendChild(el("span", "note", "참여 중"));
+        } else {
+          row.appendChild(el("div", "check"));
+          row.addEventListener("click", () => {
+            if (picked.has(f.phone)) picked.delete(f.phone);
+            else picked.add(f.phone);
+            row.classList.toggle("on", picked.has(f.phone));
+            updatePickButton();
+          });
+        }
+        return row;
+      })
+    );
+  }
+  updatePickButton();
+  openModal("pick-modal");
+}
+
+function updatePickButton() {
+  const n = picked.size;
+  const btn = $("pick-ok");
+  btn.disabled = n === 0;
+  if (pickMode === "create") {
+    btn.textContent = n === 0 ? "확인" : n === 1 ? "1:1 채팅 시작" : `단톡방 만들기 (${n}명)`;
+  } else {
+    btn.textContent = n === 0 ? "초대" : `${n}명 초대`;
+  }
+}
+
+$("open-new-chat").addEventListener("click", () => openPicker("create"));
+
+$("pick-ok").addEventListener("click", async () => {
+  const selected = [...picked];
+  if (selected.length === 0) return;
+  $("pick-ok").disabled = true;
+
+  try {
+    if (pickMode === "create") {
+      if (selected.length === 1) {
+        // 한 명만 고르면 그냥 1:1
+        closeModal("pick-modal");
+        await openDm(userOf(selected[0]));
+      } else {
+        const id = await createGroup([myPhone, ...selected], $("pick-name").value.trim(), selected);
+        closeModal("pick-modal");
+        openRoom(id);
+      }
+    } else {
+      await inviteToCurrentRoom(selected);
+      closeModal("pick-modal");
+    }
+  } catch (err) {
+    console.error(err);
+    toast("처리하지 못했어요");
+  } finally {
+    updatePickButton();
+  }
+});
+
+/* ================= 단톡방 만들기 / 초대 / 이름 변경 / 나가기 ================= */
+function namesText(phones) {
+  return phones.map((p) => `${nameOf(p)}님`).join(", ");
+}
+
+// 안내 문구(시스템 메시지)를 방에 남기는 batch 작업 추가
+function addSystemMessage(batch, roomId, text, now) {
+  const msgRef = doc(collection(db, "rooms", roomId, "messages"));
+  batch.set(msgRef, {
+    type: "system",
+    sender: myPhone,
+    text,
+    clientAt: now,
+    createdAt: serverTimestamp(),
+  });
+}
+
+async function createGroup(members, name, invited) {
+  const now = Date.now();
+  const ref = doc(collection(db, "rooms")); // 자동 ID
+  const joinedAt = {};
+  members.forEach((p) => (joinedAt[p] = now));
+  const text = `${nameOf(myPhone)}님이 ${namesText(invited)}을 초대했습니다.`;
+
+  const batch = writeBatch(db);
+  batch.set(ref, {
+    type: "group",
+    name: name || "",
+    members,
+    lastMessage: text,
+    lastAt: now,
+    lastSender: myPhone,
+    lastRead: { [myPhone]: now },
+    unread: {},
+    joinedAt,
+    createdBy: myPhone,
+    createdAt: serverTimestamp(),
+  });
+  addSystemMessage(batch, ref.id, text, now);
+  await batch.commit();
+  return ref.id;
+}
+
+async function inviteToCurrentRoom(selected) {
+  const room = currentRoom;
+
+  // 1:1 방에서 초대하면 → 셋 이상 새 단톡방 (카톡 방식)
+  if (!isGroup(room)) {
+    const partner = dmPartner(room);
+    const id = await createGroup([myPhone, partner, ...selected], "", [partner, ...selected]);
+    closeModal("room-menu");
+    openRoom(id);
+    return;
+  }
+
+  const now = Date.now();
+  const text = `${nameOf(myPhone)}님이 ${namesText(selected)}을 초대했습니다.`;
+  const update = {
+    members: arrayUnion(...selected),
+    lastMessage: text,
+    lastAt: now,
+    lastSender: myPhone,
+  };
+  selected.forEach((p) => {
+    update[`joinedAt.${p}`] = now;  // 이 시간 이전 대화는 안 보임
+    update[`lastRead.${p}`] = now;
+    update[`unread.${p}`] = 0;
+  });
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, "rooms", room.id), update);
+  addSystemMessage(batch, room.id, text, now);
+  await batch.commit();
+  closeModal("room-menu");
+}
+
+async function renameCurrentRoom() {
+  const room = currentRoom;
+  const name = prompt("채팅방 이름 (비우면 참여자 이름으로 표시)", room.name || "");
+  if (name === null) return;
+  const trimmed = name.trim().slice(0, 20);
+  if (trimmed === (room.name || "")) return;
+
+  const now = Date.now();
+  const text = trimmed
+    ? `${nameOf(myPhone)}님이 채팅방 이름을 '${trimmed}'(으)로 바꿨습니다.`
+    : `${nameOf(myPhone)}님이 채팅방 이름을 지웠습니다.`;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, "rooms", room.id), { name: trimmed, lastMessage: text, lastAt: now, lastSender: myPhone });
+  addSystemMessage(batch, room.id, text, now);
+  try {
+    await batch.commit();
+    closeModal("room-menu");
+  } catch (err) {
+    console.error(err);
+    toast("이름을 바꾸지 못했어요");
+  }
+}
+
+async function leaveCurrentRoom() {
+  const room = currentRoom;
+  if (!confirm("채팅방을 나가면 대화 내용이 모두 사라져요. 나갈까요?")) return;
+
+  const now = Date.now();
+  const text = `${nameOf(myPhone)}님이 나갔습니다.`;
+  const batch = writeBatch(db);
+  batch.update(doc(db, "rooms", room.id), {
+    members: arrayRemove(myPhone),
+    lastMessage: text,
+    lastAt: now,
+    lastSender: myPhone,
+  });
+  addSystemMessage(batch, room.id, text, now);
+  leavingRoomId = room.id;
+  try {
+    await batch.commit();
+    closeModal("room-menu");
+    closeRoom();
+    toast("채팅방을 나갔어요");
+  } catch (err) {
+    console.error(err);
+    toast("나가지 못했어요");
+  }
+}
+
+/* ================= 채팅방 메뉴 ================= */
+$("chat-menu-btn").addEventListener("click", () => {
+  if (!currentRoom || !currentRoom.loaded) return;
+  const room = currentRoom;
+  $("menu-title").textContent = `대화상대 ${room.members.length}`;
+
+  // 나를 맨 위, 나머지는 가나다순
+  const others = otherMembers(room).sort((a, b) => nameOf(a).localeCompare(nameOf(b), "ko"));
+  $("menu-members").replaceChildren(
+    ...[myPhone, ...others].map((p) => {
+      const row = el("div", "member-row");
+      const name = el("div", "name", nameOf(p));
+      if (p === myPhone) name.appendChild(el("span", "me-tag", "나"));
+      row.append(makeAvatar(userOf(p)), name);
+      if (p !== myPhone) {
+        row.style.cursor = "pointer";
+        row.addEventListener("click", () => {
+          closeModal("room-menu");
+          openProfile(userOf(p), false);
+        });
+      }
+      return row;
+    })
+  );
+  $("menu-rename").classList.toggle("hidden", !isGroup(room));
+  renderRoomMenuToggles(room);
+  openModal("room-menu");
+});
+
+$("menu-invite").addEventListener("click", () => {
+  closeModal("room-menu");
+  openPicker("invite");
+});
+$("menu-rename").addEventListener("click", renameCurrentRoom);
+$("menu-leave").addEventListener("click", leaveCurrentRoom);
+
+/* ================= 채팅방 열기 / 닫기 ================= */
+let stopMsgListener = null;
+let roomFirstLoad = true;
+let olderMessages = [];   // 위로 올려서 불러온 예전 대화 (한 번만 읽음)
+let liveMessages = [];    // 최근 대화 (실시간)
+let leavingRoomId = null; // 내가 방금 나간 방 (안내 문구 두 번 안 뜨게)
+
+function myJoinOf(room) {
+  return (room && room.joinedAt && room.joinedAt[myPhone]) || 0;
+}
+
+function openRoom(id) {
+  if (ocMode) closeOc();
+  closeRoom();
+  const mySession = session;
+  roomMessages = [];
+  olderMessages = [];
+  liveMessages = [];
+  hasMore = false;
+  loadingOlder = false;
+  roomFirstLoad = true;
+  currentRoom = { id, members: [myPhone], lastRead: {}, unread: {}, joinedAt: {}, loaded: false };
+  $("chat-title").textContent = "";
+  $("msg-list").replaceChildren();
+  $("dm-banner").classList.add("hidden");
+  $("chat-screen").classList.remove("hidden");
+  renderSchedBar();
+  applyRoomBg();
+  setTimeout(applyBan, 0);
+  let msgsStarted = false;
+
+  // 방 정보 (읽음 상태·인원·이름이 바뀌면 다시 그림)
+  const stopRoom = onSnapshot(
+    doc(db, "rooms", id),
+    async (snap) => {
+      if (!currentRoom || currentRoom.id !== id || mySession !== session) return;
+      if (!snap.exists()) {
+        closeRoom();
+        toast("채팅방을 찾을 수 없어요");
+        return;
+      }
+      const data = snap.data();
+
+      // 이미 나간 방 (예전 알림 등으로 들어온 경우)
+      if (!data.members.includes(myPhone)) {
+        if (leavingRoomId === id) return;
+        closeRoom();
+        if (data.type === "dm") {
+          const partner = id.split("_").find((p) => p !== myPhone);
+          if (partner) openDm(await getUser(partner)); // 1:1은 다시 들어감
+        } else {
+          toast("이미 나간 채팅방이에요");
+        }
+        return;
+      }
+
+      await Promise.all(data.members.filter((p) => p !== myPhone).map(getUser));
+      if (!currentRoom || currentRoom.id !== id || mySession !== session) return;
+      currentRoom = { id, ...data, loaded: true };
+      fillTitle($("chat-title"), currentRoom);
+      if (!isGroup(currentRoom)) watchPresence(dmPartner(currentRoom));
+      else currentRoom.members.forEach(watchPresence);
+      $("call-btn").classList.toggle("hidden", isGroup(currentRoom) || !talkSupported());
+      renderChatSub();
+      renderDmBanner();
+
+      // 내가 들어온 시간을 알아야 그 뒤 대화만 받아올 수 있어서, 방 정보를 받은 뒤에 시작
+      if (!msgsStarted) {
+        msgsStarted = true;
+        listenMessages(id, myJoinOf(currentRoom));
+        return;
+      }
+      renderMessages(false);
+      markRead();
+    },
+    (err) => {
+      console.warn(err);
+      if (currentRoom && currentRoom.id === id) {
+        closeRoom();
+        toast("채팅방을 열 수 없어요");
+      }
+    }
+  );
+
+  listenTyping(id);
+  stopRoomListeners = [stopRoom, () => stopMsgListener && stopMsgListener(), () => typingStop && typingStop()];
+  setTimeout(() => $("chat-text").focus(), 50);
+}
+
+// 내가 들어온 뒤의 대화만 (들어오기 전 대화는 서버에서부터 안 받음)
+function messagesQuery(id, myJoin, ...rest) {
+  return query(collection(db, "rooms", id, "messages"), where("clientAt", ">=", myJoin), orderBy("clientAt"), ...rest);
+}
+
+function toMessages(snap) {
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+function combineMessages() {
+  const liveIds = new Set(liveMessages.map((m) => m.id));
+  roomMessages = olderMessages.filter((m) => !liveIds.has(m.id)).concat(liveMessages);
+}
+
+// 최근 50개는 실시간으로
+function listenMessages(id, myJoin) {
+  if (stopMsgListener) stopMsgListener();
+  const mySession = session;
+  let firstSnap = true;
+  stopMsgListener = onSnapshot(
+    messagesQuery(id, myJoin, limitToLast(PAGE)),
+    async (snap) => {
+      if (!currentRoom || currentRoom.id !== id || mySession !== session) return;
+      const next = toMessages(snap);
+
+      // 새 메시지가 많이 와서 실시간 범위(50개) 밖으로 밀려난 건 예전 대화 쪽으로 옮겨 둠
+      const nextIds = new Set(next.map((m) => m.id));
+      const firstLive = next.length ? next[0].clientAt : Infinity;
+      const pushedOut = liveMessages.filter((m) => !nextIds.has(m.id) && m.clientAt < firstLive);
+      if (pushedOut.length) {
+        const olderIds = new Set(olderMessages.map((m) => m.id));
+        olderMessages = olderMessages.concat(pushedOut.filter((m) => !olderIds.has(m.id))).sort((a, b) => a.clientAt - b.clientAt);
+      }
+      liveMessages = next;
+      if (firstSnap) hasMore = next.length >= PAGE;
+      firstSnap = false;
+      combineMessages();
+
+      // 처음 보는 보낸 사람(나간 사람 등) 프로필도 읽어둠
+      await Promise.all([...new Set(roomMessages.map((m) => m.sender))].map(getUser));
+      if (!currentRoom || currentRoom.id !== id || mySession !== session) return;
+
+      renderMessages(roomFirstLoad);
+      roomFirstLoad = false;
+      markRead();
+    },
+    (err) => console.warn(err)
+  );
+}
+
+// 예전 대화는 50개씩 한 번만 읽어옴 (이미 받은 사진을 다시 받지 않게)
+async function loadOlder() {
+  if (!hasMore || loadingOlder || !currentRoom || !currentRoom.loaded) return;
+  const room = currentRoom;
+  const oldest = roomMessages[0];
+  if (!oldest) {
+    hasMore = false;
+    return;
+  }
+  const box = $("msg-list");
+  const keep = { height: box.scrollHeight, top: box.scrollTop };
+  loadingOlder = true;
+  renderLoadMore();
+  try {
+    const snap = await getDocs(messagesQuery(room.id, myJoinOf(room), endBefore(oldest.clientAt), limitToLast(PAGE)));
+    if (!currentRoom || currentRoom.id !== room.id) return;
+    const got = toMessages(snap);
+    hasMore = got.length >= PAGE;
+    olderMessages = got.concat(olderMessages);
+    combineMessages();
+    await Promise.all([...new Set(got.map((m) => m.sender))].map(getUser));
+    if (!currentRoom || currentRoom.id !== room.id) return;
+    loadingOlder = false;
+    keepScroll = keep;
+    renderMessages(false, true);
+  } catch (err) {
+    console.warn(err);
+    loadingOlder = false;
+    renderLoadMore();
+  }
+}
+
+// 예전 대화는 실시간이 아니라서, 내가 지운 건 화면에 바로 반영
+function patchLocalMessage(id, patch) {
+  olderMessages = olderMessages.map((m) => (m.id === id ? { ...m, ...patch } : m));
+  combineMessages();
+  renderMessages(false);
+}
+
+// 맨 위까지 올리면 예전 대화 50개 더
+$("msg-list").addEventListener("scroll", () => {
+  if ($("msg-list").scrollTop <= 60) loadOlder();
+});
+
+function closeRoom() {
+  if (currentRoom) clearTyping(currentRoom.id);
+  if (rec) stopVoice(true);       // 녹음 중이면 취소
+  stopVoicePlay();
+  $("sched-bar").classList.add("hidden");
+  editing = null;
+  setReply(null);
+  toggleEmoPanel(false);
+  $("msg-search").classList.add("hidden");
+  searchQuery = "";
+  searchHits = [];
+  searchIndex = -1;
+  stopRoomListeners.forEach((stop) => stop());
+  typingStop = null;
+  typingState = {};
+  $("typing-line").classList.add("hidden");
+  $("chat-sub").textContent = "";
+  stopRoomListeners = [];
+  stopMsgListener = null;
+  currentRoom = null;
+  roomMessages = [];
+  $("chat-screen").classList.add("hidden");
+  $("chat-form").reset();
+  $("chat-text").style.height = "";
+  $("send-btn").disabled = true;
+  setInputBlocked(false);
+}
+
+$("chat-back").addEventListener("click", closeRoom);
+
+// 화면 왼쪽 끝에서 오른쪽으로 밀면 채팅방 → 목록 (아이폰 앱처럼)
+(() => {
+  const scr = $("chat-screen");
+  let sx = 0, sy = 0, on = false, mode = null, dx = 0;
+  scr.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    on = sx < 28 && !document.querySelector(".overlay:not(.hidden)");
+    mode = null; dx = 0;
+  }, { passive: true });
+  scr.addEventListener("touchmove", (e) => {
+    if (!on) return;
+    const x = e.touches[0].clientX - sx, y = e.touches[0].clientY - sy;
+    if (!mode) { if (Math.abs(x) < 6 && Math.abs(y) < 6) return; mode = x > Math.abs(y) ? "back" : "none"; }
+    if (mode !== "back") return;
+    dx = Math.max(0, x);
+    scr.style.transition = "none";
+    scr.style.transform = `translateX(${dx}px)`;
+    scr.style.boxShadow = "-8px 0 24px rgba(0,0,0,0.15)";
+  }, { passive: true });
+  const end = () => {
+    if (!on || mode !== "back") { on = false; return; }
+    on = false;
+    const go = dx > Math.min(120, innerWidth * 0.3);
+    scr.style.transition = "transform 0.22s ease-out";
+    scr.style.transform = go ? "translateX(100%)" : "";
+    setTimeout(() => {
+      scr.style.transition = ""; scr.style.transform = ""; scr.style.boxShadow = "";
+      if (go) closeRoom();
+    }, 230);
+  };
+  scr.addEventListener("touchend", end);
+  scr.addEventListener("touchcancel", end);
+})();
+
+// 채팅 목록을 맨 위에서 아래로 당기면 새로고침
+(() => {
+  const page = $("tab-chats");
+  const ptr = el("div", "ptr");
+  ptr.innerHTML = '<div class="ptr-spin">↻</div><span>당겨서 새로고침</span>';
+  page.prepend(ptr);
+  let sy = 0, on = false, dy = 0, busy = false;
+  page.addEventListener("touchstart", (e) => {
+    on = page.scrollTop <= 0 && !busy && e.touches.length === 1;
+    sy = e.touches[0].clientY; dy = 0;
+  }, { passive: true });
+  page.addEventListener("touchmove", (e) => {
+    if (!on) return;
+    dy = e.touches[0].clientY - sy;
+    if (dy <= 0) { ptr.style.height = "0px"; return; }
+    const h = Math.min(90, dy * 0.5);
+    ptr.style.transition = "none";
+    ptr.style.height = h + "px";
+    ptr.querySelector(".ptr-spin").style.transform = `rotate(${dy * 2}deg)`;
+    ptr.querySelector("span").textContent = h >= 60 ? "놓으면 새로고침" : "당겨서 새로고침";
+    ptr.classList.toggle("ready", h >= 60);
+  }, { passive: true });
+  page.addEventListener("touchend", () => {
+    if (!on) return;
+    on = false;
+    ptr.style.transition = "height 0.2s";
+    if (Math.min(90, dy * 0.5) >= 60) {
+      busy = true;
+      ptr.style.height = "60px";
+      ptr.classList.add("busy");
+      ptr.querySelector("span").textContent = "새로고침 중…";
+      setTimeout(() => location.reload(), 500);
+    } else ptr.style.height = "0px";
+  });
+})();
+
+/* ================= 친구 아닌 사용자 / 차단 배너 (1:1 방) ================= */
+function renderDmBanner() {
+  const banner = $("dm-banner");
+  if (!currentRoom || isGroup(currentRoom)) {
+    banner.classList.add("hidden");
+    setInputBlocked(false);
+    return;
+  }
+  const partner = dmPartner(currentRoom);
+  const isBlocked = blocked.has(partner);
+  const isFriend = friendSet.has(partner);
+
+  if (isBlocked) {
+    $("dm-banner-text").textContent = "차단한 사용자예요.";
+  } else if (!isFriend) {
+    $("dm-banner-text").textContent = "친구가 아닌 사용자예요. 모르는 사람이면 차단할 수 있어요.";
+  }
+  $("dm-add").classList.toggle("hidden", isBlocked);
+  $("dm-block").classList.toggle("hidden", isBlocked);
+  $("dm-unblock").classList.toggle("hidden", !isBlocked);
+  banner.classList.toggle("hidden", isFriend && !isBlocked);
+  setInputBlocked(isBlocked);
+}
+
+function setInputBlocked(on) {
+  $("chat-text").disabled = on;
+  $("attach-btn").disabled = on;
+  $("voice-btn").disabled = on;
+  $("chat-text").placeholder = on ? "차단을 해제하면 메시지를 보낼 수 있어요" : "메시지 입력";
+  if (on) $("send-btn").disabled = true;
+  if (!on) applyBan();
+}
+
+$("dm-add").addEventListener("click", async () => {
+  const partner = dmPartner(currentRoom);
+  try {
+    await setDoc(doc(db, "users", myPhone, "friends", partner), { addedAt: serverTimestamp() });
+    friendSet.add(partner);
+    renderDmBanner();
+    toast(`${nameOf(partner)}님을 친구로 추가했어요`);
+  } catch (err) {
+    console.error(err);
+    toast("추가에 실패했어요");
+  }
+});
+$("dm-block").addEventListener("click", () => blockUser(userOf(dmPartner(currentRoom))));
+$("dm-unblock").addEventListener("click", () => unblockUser(userOf(dmPartner(currentRoom))));
+
+/* ================= 읽음 처리 ================= */
+// 방을 보고 있을 때 "여기까지 읽었음" 기록 + 내 안 읽음 수 0
+function markRead() {
+  if (!currentRoom || !currentRoom.loaded || document.visibilityState !== "visible") return;
+  if (!currentRoom.members.includes(myPhone)) return;
+  const last = roomMessages[roomMessages.length - 1];
+  const myLastRead = (currentRoom.lastRead && currentRoom.lastRead[myPhone]) || 0;
+  // 상대 폰 시계가 내 폰보다 빠를 수 있어서, 마지막 메시지 시간보다 작게 쓰지 않음
+  const readUpTo = Math.max(Date.now(), last ? last.clientAt : 0);
+  const needed = myUnread(currentRoom) > 0 || (last && last.clientAt > myLastRead);
+  if (!needed) return;
+
+  updateDoc(doc(db, "rooms", currentRoom.id), {
+    [`lastRead.${myPhone}`]: readUpTo,
+    [`unread.${myPhone}`]: 0,
+  }).catch((err) => console.error(err));
+}
+
+// 다른 탭 보다가 돌아오면 읽음 처리
+document.addEventListener("visibilitychange", markRead);
+
+/* ================= 메시지 그리기 ================= */
+let keepScroll = null; // 예전 대화 불러올 때 보던 위치 유지용
+
+function minuteKey(m) {
+  return Math.floor(m.clientAt / 60000);
+}
+
+// 같은 사람이 같은 분에 연달아 보낸 메시지는 한 묶음 (안내 문구는 묶음을 끊음)
+function sameGroup(a, b) {
+  return (
+    a && b &&
+    a.type !== "system" && b.type !== "system" &&
+    a.sender === b.sender &&
+    minuteKey(a) === minuteKey(b)
+  );
+}
+
+// 이 메시지를 아직 안 읽은 사람 수
+// (보낸 사람 빼고, 메시지 보낸 뒤에 들어온 사람도 빼고)
+function unreadCount(m) {
+  const lastRead = currentRoom.lastRead || {};
+  const joinedAt = currentRoom.joinedAt || {};
+  return currentRoom.members.filter(
+    (p) => p !== m.sender && (joinedAt[p] || 0) <= m.clientAt && (lastRead[p] || 0) < m.clientAt
+  ).length;
+}
+
+// 내 화면에 보여줄 메시지만 고르기
+function visibleMessages() {
+  const myJoin = (currentRoom.joinedAt && currentRoom.joinedAt[myPhone]) || 0;
+  const partner = isGroup(currentRoom) ? null : dmPartner(currentRoom);
+  const ranges = (partner && blockRanges.get(partner)) || [];
+  return roomMessages.filter((m) => {
+    if (m.clientAt < myJoin && m.sender !== myPhone) return false;       // 들어오기 전 대화
+    if (m.hiddenFor && m.hiddenFor.includes(myPhone)) return false;      // 나에게서 삭제
+    if (m.sender === partner && ranges.some((r) => m.clientAt >= r.from && m.clientAt < r.to)) return false; // 차단 중에 온 1:1 메시지
+    return true;
+  });
+}
+
+// 글자 속 링크를 누를 수 있게 (https://... 또는 www....)
+const URL_RE = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/gi;
+function linkify(text) {
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const match of text.matchAll(URL_RE)) {
+    let url = match[0];
+    // 문장 끝 마침표·괄호는 링크에서 빼기
+    const trail = url.match(/[.,!?)\]'"]+$/);
+    if (trail) url = url.slice(0, -trail[0].length);
+    frag.append(text.slice(last, match.index));
+    const a = el("a", null, url);
+    a.href = url.startsWith("www.") ? "https://" + url : url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.addEventListener("click", (e) => e.stopPropagation());
+    frag.append(a);
+    last = match.index + url.length;
+  }
+  frag.append(text.slice(last));
+  return frag;
+}
+
+function openViewer(src) {
+  $("viewer-img").src = src;
+  $("viewer").classList.remove("hidden");
+}
+$("viewer").addEventListener("click", () => $("viewer").classList.add("hidden"));
+
+function renderLoadMore() {
+  const box = $("msg-list");
+  let top = box.querySelector(".load-more");
+  if (hasMore || loadingOlder) {
+    if (!top) {
+      top = el("div", "load-more");
+      box.prepend(top);
+    }
+    top.textContent = loadingOlder ? "이전 대화 불러오는 중..." : "위로 올리면 이전 대화를 볼 수 있어요";
+  } else if (top) {
+    top.remove();
+  }
+}
+
+function renderMessages(forceBottom, applyKeep = false) {
+  if (!currentRoom || !currentRoom.loaded) return;
+  const box = $("msg-list");
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const msgs = mergePhotoGroups(visibleMessages());
+
+  const nodes = [];
+  msgs.forEach((m, i) => {
+    const prev = msgs[i - 1];
+    const next = msgs[i + 1];
+    const day = new Date(m.clientAt);
+
+    // 날짜가 바뀌면 구분선
+    const newDay = !prev || !sameDay(new Date(prev.clientAt), day);
+    if (newDay) {
+      const divider = el("div", "day-divider");
+      divider.appendChild(el("span", null, formatDay(m.clientAt)));
+      nodes.push(divider);
+    }
+
+    // 안내 문구 (초대/나가기/이름 변경)
+    if (m.type === "system") {
+      const sys = el("div", "system-msg");
+      sys.appendChild(el("span", null, m.text));
+      nodes.push(sys);
+      return;
+    }
+
+    const first = newDay || !sameGroup(prev, m);
+    const lastInGroup = !next || !sameGroup(m, next) || !sameDay(new Date(next.clientAt), day);
+    const mine = m.sender === myPhone;
+
+    const row = el("div", `msg ${mine ? "mine" : "other"}${first ? " first" : ""}`);
+    row.dataset.id = m.id;
+    if (searchHits.length && searchHits[searchIndex] === m.id) row.classList.add("current");
+    const body = el("div", "body");
+
+    if (!mine) {
+      const sender = userOf(m.sender);
+      if (first) {
+        const av = makeAvatar(sender);
+        av.style.cursor = "pointer";
+        av.addEventListener("click", () => openProfile(sender, false));
+        row.appendChild(av);
+        body.appendChild(el("div", "sender", sender.nickname));
+      } else {
+        row.appendChild(el("div", "avatar-space"));
+      }
+    }
+
+    const line = el("div", "line");
+    const meta = el("div", "meta");
+    const count = unreadCount(m);
+    if (count > 0) meta.appendChild(el("span", "unread", String(count)));
+    if (m.edited && !m.deleted) meta.appendChild(el("span", "edited", "수정됨"));
+    if (lastInGroup) meta.appendChild(el("span", "time", formatTime(m.clientAt)));
+
+    let content;
+    if (m.deleted) {
+      content = el("div", "bubble deleted", "삭제된 메시지입니다.");
+    } else if (m.groupMsgs) {
+      content = makePhotoGrid(m.groupMsgs.filter((g) => !g.deleted), true);
+    } else if (m.type === "emoticon") {
+      content = emoticonImg(m.emo);
+    } else if (m.type === "voice") {
+      content = voiceBubble(m);
+    } else if (m.type === "poll") {
+      content = pollBubble(m);
+    } else if (m.type === "image" && !safeImage(m.image)) {
+      content = expiredPhoto();
+    } else if (m.type === "image") {
+      content = el("img", "photo");
+      content.src = safeImage(m.image);
+      content.alt = "사진";
+      content.loading = "lazy";
+      content.addEventListener("click", () => {
+        if (!longPressed) openViewer(safeImage(m.image));
+      });
+      // 사진이 늦게 로드되면 맨 아래 위치가 밀리니까 다시 맞춤
+      content.addEventListener("load", () => {
+        if (!loadingOlder && box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight;
+      });
+    } else {
+      content = el("div", isOnlyEmoji(m.text) ? "bubble big-emoji" : "bubble");
+      content.appendChild(linkify(m.text || ""));
+      if (searchQuery) highlight(content, searchQuery);
+    }
+    if (!m.deleted && !m.groupMsgs) attachMessageMenu(content, m);
+    if (m.groupMsgs) row.dataset.ids = m.groupMsgs.map((g) => g.id).join(",");
+
+    // 답장이면 위에 인용
+    if (m.reply && !m.deleted && typeof m.reply === "object" && typeof m.reply.id === "string") {
+      const wrap = el("div", "reply-wrap");
+      wrap.append(makeReplyQuote(m.reply), content);
+      content = wrap;
+    }
+
+    line.append(content, meta);
+    body.appendChild(line);
+    if (!m.deleted) {
+      const rx = msgReactsRow(m.groupMsgs ? m.groupMsgs[m.groupMsgs.length - 1] : m);
+      if (rx) body.appendChild(rx);
+    }
+    row.appendChild(body);
+    nodes.push(row);
+  });
+
+  // 보내지 못한 메시지는 맨 아래에 ! 표시와 함께
+  for (const f of failedOf(currentRoom.id)) nodes.push(makeFailedRow(f));
+
+  box.replaceChildren(...nodes);
+  renderLoadMore();
+
+  if (keepScroll && applyKeep) {
+    // 예전 대화를 위에 붙였으면 보던 메시지가 그 자리에 있도록
+    box.scrollTop = box.scrollHeight - keepScroll.height + keepScroll.top;
+    keepScroll = null;
+    return;
+  }
+  // 맨 아래 보고 있었거나, 처음 열었거나, 내가 방금 보냈으면 맨 아래로
+  const last = msgs[msgs.length - 1];
+  if (searchHits.length && !forceBottom) return;
+  if (forceBottom || nearBottom || (last && last.sender === myPhone && last.type !== "system")) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+// 한 번에 보낸 사진 여러 장(같은 groupId)을 하나로 묶기
+function mergePhotoGroups(list) {
+  const out = [];
+  for (const m of list) {
+    const prev = out[out.length - 1];
+    if (m.type === "image" && m.groupId && prev && prev.groupId === m.groupId && prev.sender === m.sender) {
+      prev.groupMsgs.push(m);
+      // 시간/읽음은 마지막 사진 기준, 전부 지웠을 때만 "삭제된 메시지"
+      prev.clientAt = m.clientAt;
+      prev.deleted = prev.groupMsgs.every((g) => g.deleted);
+      continue;
+    }
+    if (m.type === "image" && m.groupId) {
+      out.push({ ...m, groupMsgs: [m] });
+    } else {
+      out.push(m);
+    }
+  }
+  // 묶음이 1장만 남았으면(나에게서 삭제 등) 그냥 사진 하나로
+  return out.map((m) => (m.groupMsgs && m.groupMsgs.length === 1 ? { ...m.groupMsgs[0] } : m));
+}
+
+function expiredPhoto() {
+  const box = el("div", "photo-expired");
+  box.append(el("div", null, "🖼️"), el("div", null, "기간이 지난 사진이에요"));
+  return box;
+}
+
+// 사진 바둑판 (2~4장은 2줄, 5장 이상은 3줄)
+function makePhotoGrid(photoMsgs, withMenu) {
+  const grid = el("div", photoMsgs.length >= 5 ? "photo-grid cols3" : "photo-grid");
+  for (const pm of photoMsgs) {
+    if (!safeImage(pm.image)) {
+      const ex = expiredPhoto();
+      if (withMenu) attachMessageMenu(ex, pm);
+      grid.appendChild(ex);
+      continue;
+    }
+    const img = el("img", "photo");
+    img.src = safeImage(pm.image);
+    img.alt = "사진";
+    img.loading = "lazy";
+    img.addEventListener("click", () => {
+      if (!longPressed) openViewer(safeImage(pm.image));
+    });
+    if (withMenu) attachMessageMenu(img, pm);
+    grid.appendChild(img);
+  }
+  return grid;
+}
+
+function makeFailedRow(f) {
+  const row = el("div", "msg mine first failed");
+  const body = el("div", "body");
+  const line = el("div", "line");
+  let content;
+  const first = f.items[0];
+  if (first.type === "text") {
+    content = el("div", "bubble");
+    content.appendChild(linkify(first.text));
+  } else if (first.type === "emoticon") {
+    content = emoticonImg(first.emo);
+  } else if (first.type === "voice") {
+    content = el("div", "bubble", `🎤 음성 메시지 (${fmtDur(first.dur || 0)})`);
+  } else if (first.type === "poll") {
+    content = el("div", "bubble", "📊 투표: " + ((first.poll && first.poll.q) || ""));
+  } else if (f.items.length > 1) {
+    content = makePhotoGrid(f.items, false);
+  } else {
+    content = el("img", "photo");
+    content.src = safeImage(first.image);
+    content.alt = "사진";
+  }
+  const auto = (f.tries || 0) < 5;
+  const btn = el("button", "fail-btn" + (auto ? " wait" : ""), auto ? "⏳" : "!");
+  btn.type = "button";
+  btn.title = auto ? "연결되면 자동으로 보내요 (눌러서 지금 다시 보내기)" : "전송 실패 - 눌러서 재전송";
+  btn.setAttribute("aria-label", "전송 실패, 재전송 또는 삭제");
+  btn.addEventListener("click", () => openFailMenu(f));
+  line.append(content, btn);
+  body.appendChild(line);
+  row.appendChild(body);
+  return row;
+}
+
+/* ================= 이모티콘 ================= */
+// 온챗 프렌즈 이모티콘 (그림은 코드 안에 들어 있음 → 메시지에는 "oni/hi" 같은 이름만 저장)
+/* 이모티콘 그림 데이터는 js/emoticons.js 에 있음 */
+// 온이 친구들 (모찌 · 소다 · 뭉게)
+Object.assign(EMOTICONS, {
+  mochi: {"name": "모찌", "items": {"hi": {"name": "안녕", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M176 30l4 10 10 4-10 4-4 10-4-10-10-4 10-4z\" fill=\"#FFD84D\"/><path d=\"M22 52l3 7 7 3-7 3-3 7-3-7-7-3 7-3z\" fill=\"#FFD84D\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"166\" cy=\"66\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 166 66)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">안녕~</text></svg>"}, "yum": {"name": "맛있어", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M92 114q8 6 16 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M106 117q3 10 0 14q-4-4 0-14z\" fill=\"#9FD8FF\"/><path d=\"M150 150l34-60\" stroke=\"#B07A4A\" stroke-width=\"5\" stroke-linecap=\"round\"/><circle cx=\"176\" cy=\"104\" r=\"11\" fill=\"#FFB3C6\" stroke=\"#7A3F12\" stroke-width=\"3\"/><circle cx=\"166\" cy=\"122\" r=\"11\" fill=\"#FFF\" stroke=\"#7A3F12\" stroke-width=\"3\"/><circle cx=\"156\" cy=\"140\" r=\"11\" fill=\"#B8E29A\" stroke=\"#7A3F12\" stroke-width=\"3\"/><path d=\"M30 52c-4-4-11 0-7 5l7 7 7-7c4-5-3-9-7-5z\" fill=\"#FF8FA3\"/><path d=\"M178 36c-4-4-11 0-7 5l7 7 7-7c4-5-3-9-7-5z\" fill=\"#FF4D6D\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"150\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(-60 150 146)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">냠냠</text></svg>"}, "shy": {"name": "부끄", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M72 98q8-6 16 0M112 98q8-6 16 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q5 6 10 0q5 6 10 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"66\" cy=\"114\" rx=\"14\" ry=\"8\" fill=\"#FF5E7E\" opacity=\".55\"/><ellipse cx=\"134\" cy=\"114\" rx=\"14\" ry=\"8\" fill=\"#FF5E7E\" opacity=\".55\"/><path d=\"M58 112l6-4M64 116l6-4M136 112l6-4M142 116l6-4\" stroke=\"#E0436A\" stroke-width=\"2\" stroke-linecap=\"round\"/><ellipse cx=\"62\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(-20 62 118)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"138\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(20 138 118)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">부끄</text></svg>"}, "love": {"name": "좋아", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M80 105 C66 95 71 83 80 91 C89 83 94 95 80 105z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"2\"/><path d=\"M120 105 C106 95 111 83 120 91 C129 83 134 95 120 105z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"2\"/><path d=\"M90 112q10 10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 176c-24-14-36-26-36-40 0-11 9-18 19-18 8 0 14 5 17 11 3-6 9-11 17-11 10 0 19 7 19 18 0 14-12 26-36 40z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"3.5\"/><ellipse cx=\"84\" cy=\"132\" rx=\"6\" ry=\"4\" fill=\"#fff\" opacity=\".6\" transform=\"rotate(-30 84 132)\"/><ellipse cx=\"58\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(50 58 146)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"142\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(-50 142 146)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">좋아해</text></svg>"}, "ok": {"name": "응응", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M176 30l4 10 10 4-10 4-4 10-4-10-10-4 10-4z\" fill=\"#FFD84D\"/><path d=\"M22 52l3 7 7 3-7 3-3 7-3-7-7-3 7-3z\" fill=\"#FFD84D\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q10 10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"164\" cy=\"84\" rx=\"11\" ry=\"15\" transform=\"rotate(-140 164 84)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><circle cx=\"170\" cy=\"66\" r=\"9\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><circle cx=\"170\" cy=\"66\" r=\"3.5\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"2\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">응응!</text></svg>"}, "best": {"name": "최고", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><rect x=\"24\" y=\"30\" width=\"8\" height=\"14\" rx=\"2\" fill=\"#5AB8FF\" transform=\"rotate(-20 28 37)\"/><rect x=\"168\" y=\"24\" width=\"8\" height=\"14\" rx=\"2\" fill=\"#6DBE45\" transform=\"rotate(25 172 31)\"/><circle cx=\"182\" cy=\"66\" r=\"5\" fill=\"#FF4D6D\"/><circle cx=\"18\" cy=\"76\" r=\"5\" fill=\"#FFD84D\"/><rect x=\"150\" y=\"10\" width=\"7\" height=\"12\" rx=\"2\" fill=\"#FF8FA3\" transform=\"rotate(40 153 16)\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M80 85l3 8 8 3-8 3-3 8-3-8-8-3 8-3z\" fill=\"#2B1E16\"/><circle cx=\"80\" cy=\"96\" r=\"2\" fill=\"#fff\"/><path d=\"M120 85l3 8 8 3-8 3-3 8-3-8-8-3 8-3z\" fill=\"#2B1E16\"/><circle cx=\"120\" cy=\"96\" r=\"2\" fill=\"#fff\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"30\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(160 30 64)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"170\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 170 64)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">최고!</text></svg>"}, "sorry": {"name": "미안", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M156 40q8 12 4 18q-8 2-8-8z\" fill=\"#7CC8FF\" stroke=\"#3B8FD1\" stroke-width=\"2\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M70 84l18-6M130 84l-18-6\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><ellipse cx=\"120\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"122.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><path d=\"M86 118q4-5 7 0t7 0 7 0 7 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"88\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(40 88 150)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"112\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(-40 112 150)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">미안…</text></svg>"}, "cry": {"name": "힝", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M70 84l18-6M130 84l-18-6\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M71 94 q9 8 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 94 q9 8 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M73 100q-2 26 4 40\" stroke=\"#5AB8FF\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\" opacity=\".85\"/><path d=\"M127 100q2 26-4 40\" stroke=\"#5AB8FF\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\" opacity=\".85\"/><path d=\"M90 120q10-10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"80.5\" y=\"166\" width=\"39\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">힝</text></svg>"}, "wow": {"name": "대박", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M30 46l14 12M22 74l16 4M178 46l-14 12M186 74l-16 4\" stroke=\"#7A3F12\" stroke-width=\"4\" stroke-linecap=\"round\"/><text x=\"150\" y=\"40\" font-size=\"30\" font-weight=\"900\" fill=\"#E8603C\" font-family=\"sans-serif\">!</text><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><circle cx=\"80\" cy=\"96\" r=\"12\" fill=\"#fff\" stroke=\"#2B1E16\" stroke-width=\"3\"/><circle cx=\"80\" cy=\"97\" r=\"4.5\" fill=\"#2B1E16\"/><circle cx=\"120\" cy=\"96\" r=\"12\" fill=\"#fff\" stroke=\"#2B1E16\" stroke-width=\"3\"/><circle cx=\"120\" cy=\"97\" r=\"4.5\" fill=\"#2B1E16\"/><ellipse cx=\"100\" cy=\"118\" rx=\"8\" ry=\"10\" fill=\"#2B1E16\"/><ellipse cx=\"30\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(160 30 64)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"170\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 170 64)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">대박</text></svg>"}, "angry": {"name": "뿌잉", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M150 50l6 6m6-12l-6 6m-12-6l6 6m6 6l-6-6\" stroke=\"#E8343C\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M68 80l20 8M132 80l-20 8\" stroke=\"#2B1E16\" stroke-width=\"5\" stroke-linecap=\"round\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><ellipse cx=\"120\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"122.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><path d=\"M90 120q10-10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">뿌잉</text></svg>"}, "sleepy": {"name": "쿨쿨", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-10) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><text x=\"140\" y=\"44\" font-size=\"22\" font-weight=\"900\" fill=\"#7A8BD9\" font-family=\"sans-serif\">Z</text><text x=\"160\" y=\"30\" font-size=\"16\" font-weight=\"900\" fill=\"#7A8BD9\" font-family=\"sans-serif\">z</text><text x=\"174\" y=\"18\" font-size=\"12\" font-weight=\"900\" fill=\"#7A8BD9\" font-family=\"sans-serif\">z</text><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M71 98h18\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M111 98h18\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M92 114q8 6 16 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M106 117q3 10 0 14q-4-4 0-14z\" fill=\"#9FD8FF\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">쿨쿨</text></svg>"}, "night": {"name": "잘자", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F6E3DC\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M180 14a18 18 0 1 0 8 30a14 14 0 1 1 -8 -30z\" fill=\"#FFE27A\" stroke=\"#D9A400\" stroke-width=\"2.5\"/><path d=\"M24 40l2 5 5 2-5 2-2 5-2-5-5-2 5-2z\" fill=\"#FFE27A\"/><path d=\"M100 40C152 40 174 82 174 126C174 158 142 170 100 170C58 170 26 158 26 126C26 82 48 40 100 40Z\" fill=\"url(#G)\" stroke=\"#9C6B5E\" stroke-width=\"4\"/><path d=\"M44 150q56 14 112 0\" stroke=\"#E8CFC6\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 40q-6-14 6-24q10 8 0 22\" fill=\"#FF9BB8\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><path d=\"M100 40q8-12 22-8q-4 12-20 10\" fill=\"#FFC2D4\" stroke=\"#C25A7C\" stroke-width=\"2.5\"/><ellipse cx=\"70\" cy=\"66\" rx=\"16\" ry=\"8\" transform=\"rotate(-25 70 66)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF7FA0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q5 6 10 0q5 6 10 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"88\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(40 88 150)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/><ellipse cx=\"112\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(-40 112 150)\" fill=\"#FFF6F2\" stroke=\"#9C6B5E\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#9C6B5E\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">잘자~</text></svg>"}}},
+  soda: {"name": "소다", "items": {"hi": {"name": "하이", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><circle cx=\"34\" cy=\"60\" r=\"6\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"3\"/><circle cx=\"24\" cy=\"36\" r=\"4\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"2.5\"/><circle cx=\"172\" cy=\"48\" r=\"7\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"3\"/><circle cx=\"184\" cy=\"24\" r=\"4\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"2.5\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"166\" cy=\"66\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 166 66)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">하이!</text></svg>"}, "cool": {"name": "시원", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><circle cx=\"34\" cy=\"60\" r=\"6\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"3\"/><circle cx=\"24\" cy=\"36\" r=\"4\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"2.5\"/><circle cx=\"172\" cy=\"48\" r=\"7\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"3\"/><circle cx=\"184\" cy=\"24\" r=\"4\" fill=\"none\" stroke=\"#3FB2F0\" stroke-width=\"2.5\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M64 88h72v6q0 16-16 16h-6q-12 0-14-12h-0q-2 12-14 12h-6q-16 0-16-16z\" fill=\"#1F2A36\"/><path d=\"M70 92l10 0M110 92l10 0\" stroke=\"#fff\" stroke-width=\"3\" stroke-linecap=\"round\" opacity=\".7\"/><path d=\"M90 112q10 10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"164\" cy=\"84\" rx=\"11\" ry=\"15\" transform=\"rotate(-140 164 84)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><circle cx=\"170\" cy=\"66\" r=\"9\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><circle cx=\"170\" cy=\"66\" r=\"3.5\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"2\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">시원~</text></svg>"}, "lol": {"name": "ㅋㅋ", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(8) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M60 92q-12 6-10 16q6 4 12-4z\" fill=\"#7CC8FF\"/><path d=\"M140 92q12 6 10 16q-6 4-12-4z\" fill=\"#7CC8FF\"/><text x=\"150\" y=\"34\" font-size=\"22\" font-weight=\"900\" fill=\"#E8603C\" font-family=\"sans-serif\" transform=\"rotate(14 150 34)\">ㅋㅋ</text><text x=\"14\" y=\"44\" font-size=\"18\" font-weight=\"900\" fill=\"#E8603C\" font-family=\"sans-serif\" transform=\"rotate(-14 14 44)\">ㅋ</text><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M71 94l10 5-10 5\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M129 94l-10 5 10 5\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M80 108q20 34 40 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M90 124q10 8 20 0q-10-7-20 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"62\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(-20 62 118)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"138\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(20 138 118)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">ㅋㅋㅋ</text></svg>"}, "go": {"name": "가자", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M184 44q8 10 4 22M190 36q14 16 6 36\" stroke=\"#7A3F12\" stroke-width=\"3\" fill=\"none\" stroke-linecap=\"round\" opacity=\".6\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M68 78l20 6M132 78l-20 6\" stroke=\"#2B1E16\" stroke-width=\"5\" stroke-linecap=\"round\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><ellipse cx=\"120\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"122.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><rect x=\"86\" y=\"110\" width=\"28\" height=\"13\" rx=\"5\" fill=\"#fff\" stroke=\"#2B1E16\" stroke-width=\"3.5\"/><path d=\"M95 110v13M105 110v13\" stroke=\"#2B1E16\" stroke-width=\"2.5\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"166\" cy=\"66\" rx=\"11\" ry=\"15\" transform=\"rotate(-170 166 66)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><circle cx=\"168\" cy=\"48\" r=\"13\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><path d=\"M160 46h14M161 52h12\" stroke=\"#1C5F8A\" stroke-width=\"2\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">가자!</text></svg>"}, "party": {"name": "축하", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><rect x=\"24\" y=\"30\" width=\"8\" height=\"14\" rx=\"2\" fill=\"#5AB8FF\" transform=\"rotate(-20 28 37)\"/><rect x=\"168\" y=\"24\" width=\"8\" height=\"14\" rx=\"2\" fill=\"#6DBE45\" transform=\"rotate(25 172 31)\"/><circle cx=\"182\" cy=\"66\" r=\"5\" fill=\"#FF4D6D\"/><circle cx=\"18\" cy=\"76\" r=\"5\" fill=\"#FFD84D\"/><rect x=\"150\" y=\"10\" width=\"7\" height=\"12\" rx=\"2\" fill=\"#FF8FA3\" transform=\"rotate(40 153 16)\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><path d=\"M100 2l22 44h-44z\" fill=\"#FF6FA0\" stroke=\"#7A2F4A\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M90 26l20 0M84 38l32 0\" stroke=\"#FFE066\" stroke-width=\"4\"/><circle cx=\"100\" cy=\"4\" r=\"6\" fill=\"#FFE066\" stroke=\"#7A2F4A\" stroke-width=\"2.5\"/><ellipse cx=\"30\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(160 30 64)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"170\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 170 64)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">축하해</text></svg>"}, "thanks": {"name": "땡큐", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-10) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M172 40c-6-6-16 0-10 8l10 10 10-10c6-8-4-14-10-8z\" fill=\"#FF4D6D\"/><path d=\"M28 60c-4-4-11 0-7 5l7 7 7-7c4-5-3-9-7-5z\" fill=\"#FF8FA3\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q5 6 10 0q5 6 10 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"88\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(40 88 150)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"112\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(-40 112 150)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">땡큐</text></svg>"}, "love": {"name": "러브", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M80 105 C66 95 71 83 80 91 C89 83 94 95 80 105z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"2\"/><path d=\"M120 105 C106 95 111 83 120 91 C129 83 134 95 120 105z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"2\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><path d=\"M100 176c-24-14-36-26-36-40 0-11 9-18 19-18 8 0 14 5 17 11 3-6 9-11 17-11 10 0 19 7 19 18 0 14-12 26-36 40z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"3.5\"/><ellipse cx=\"84\" cy=\"132\" rx=\"6\" ry=\"4\" fill=\"#fff\" opacity=\".6\" transform=\"rotate(-30 84 132)\"/><ellipse cx=\"58\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(50 58 146)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"142\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(-50 142 146)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">러브</text></svg>"}, "wow": {"name": "헉", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M30 46l14 12M22 74l16 4M178 46l-14 12M186 74l-16 4\" stroke=\"#7A3F12\" stroke-width=\"4\" stroke-linecap=\"round\"/><text x=\"150\" y=\"40\" font-size=\"30\" font-weight=\"900\" fill=\"#E8603C\" font-family=\"sans-serif\">!</text><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><circle cx=\"80\" cy=\"96\" r=\"12\" fill=\"#fff\" stroke=\"#2B1E16\" stroke-width=\"3\"/><circle cx=\"80\" cy=\"97\" r=\"4.5\" fill=\"#2B1E16\"/><circle cx=\"120\" cy=\"96\" r=\"12\" fill=\"#fff\" stroke=\"#2B1E16\" stroke-width=\"3\"/><circle cx=\"120\" cy=\"97\" r=\"4.5\" fill=\"#2B1E16\"/><ellipse cx=\"100\" cy=\"118\" rx=\"8\" ry=\"10\" fill=\"#2B1E16\"/><ellipse cx=\"30\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(160 30 64)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"170\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 170 64)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">헉!</text></svg>"}, "angry": {"name": "부글", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M40 40q-10-8 0-16q10-8 0-16\" stroke=\"#C9C9C9\" stroke-width=\"6\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M160 40q10-8 0-16q-10-8 0-16\" stroke=\"#C9C9C9\" stroke-width=\"6\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M68 80l20 8M132 80l-20 8\" stroke=\"#2B1E16\" stroke-width=\"5\" stroke-linecap=\"round\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><ellipse cx=\"120\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"122.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><rect x=\"86\" y=\"110\" width=\"28\" height=\"13\" rx=\"5\" fill=\"#fff\" stroke=\"#2B1E16\" stroke-width=\"3.5\"/><path d=\"M95 110v13M105 110v13\" stroke=\"#2B1E16\" stroke-width=\"2.5\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"52.0\" y=\"166\" width=\"96\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">부글부글</text></svg>"}, "sad": {"name": "흑흑", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><ellipse cx=\"100\" cy=\"186\" rx=\"60\" ry=\"8\" fill=\"#7CC8FF\" opacity=\".55\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M70 84l18-6M130 84l-18-6\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M71 94 q9 8 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 94 q9 8 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M73 100q-2 26 4 40\" stroke=\"#5AB8FF\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\" opacity=\".85\"/><path d=\"M127 100q2 26-4 40\" stroke=\"#5AB8FF\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\" opacity=\".85\"/><path d=\"M86 118q4-5 7 0t7 0 7 0 7 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">흑흑</text></svg>"}, "what": {"name": "뭐야", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(10) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><text x=\"150\" y=\"48\" font-size=\"38\" font-weight=\"900\" fill=\"#5A7BD9\" font-family=\"sans-serif\">?</text><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M70 82q10-8 20-2\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M110 84h20\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><ellipse cx=\"120\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"122.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><path d=\"M93 116h14\" stroke=\"#2B1E16\" stroke-width=\"4\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"132\" cy=\"130\" rx=\"11\" ry=\"15\" transform=\"rotate(-50 132 130)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">뭐야?</text></svg>"}, "dizzy": {"name": "어질", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#B8F0FF\"/><stop offset=\"1\" stop-color=\"#3FB2F0\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-8) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M156 40q8 12 4 18q-8 2-8-8z\" fill=\"#7CC8FF\" stroke=\"#3B8FD1\" stroke-width=\"2\"/><ellipse cx=\"82\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><ellipse cx=\"118\" cy=\"178\" rx=\"12\" ry=\"7\" fill=\"#2E9BD8\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><path d=\"M100 20C118 52 166 86 166 124C166 160 136 176 100 176C64 176 34 160 34 124C34 86 82 52 100 20Z\" fill=\"url(#G)\" stroke=\"#1C5F8A\" stroke-width=\"4\" stroke-linejoin=\"round\"/><circle cx=\"140\" cy=\"140\" r=\"6\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"152\" cy=\"122\" r=\"3.5\" fill=\"#fff\" opacity=\".55\"/><circle cx=\"58\" cy=\"146\" r=\"4\" fill=\"#fff\" opacity=\".5\"/><path d=\"M74 70q8-18 20-30\" stroke=\"#fff\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\" opacity=\".75\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF6B8B\" opacity=\".45\"/><path d=\"M80 96m-8 0a8 8 0 1 1 8 8a5 5 0 1 1 -5 -5\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M120 96m-8 0a8 8 0 1 1 8 8a5 5 0 1 1 -5 -5\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M86 118q4-5 7 0t7 0 7 0 7 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#7AD3FA\" stroke=\"#1C5F8A\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#1C5F8A\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">어질…</text></svg>"}}},
+  mungge: {"name": "뭉게", "items": {"hi": {"name": "안뇽", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M176 30l4 10 10 4-10 4-4 10-4-10-10-4 10-4z\" fill=\"#FFD84D\"/><path d=\"M22 52l3 7 7 3-7 3-3 7-3-7-7-3 7-3z\" fill=\"#FFD84D\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"166\" cy=\"66\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 166 66)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">안뇽</text></svg>"}, "cozy": {"name": "포근", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q5 6 10 0q5 6 10 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"66\" cy=\"114\" rx=\"14\" ry=\"8\" fill=\"#FF5E7E\" opacity=\".55\"/><ellipse cx=\"134\" cy=\"114\" rx=\"14\" ry=\"8\" fill=\"#FF5E7E\" opacity=\".55\"/><path d=\"M58 112l6-4M64 116l6-4M136 112l6-4M142 116l6-4\" stroke=\"#E0436A\" stroke-width=\"2\" stroke-linecap=\"round\"/><ellipse cx=\"58\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(50 58 146)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"142\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(-50 142 146)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">포근~</text></svg>"}, "sunny": {"name": "맑음", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(0 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(45 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(90 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(135 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(180 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(225 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(270 176 30)\"/><path d=\"M176 30m0 -24v8\" stroke=\"#FFB800\" stroke-width=\"4\" stroke-linecap=\"round\" transform=\"rotate(315 176 30)\"/><circle cx=\"176\" cy=\"30\" r=\"12\" fill=\"#FFD84D\" stroke=\"#E89B00\" stroke-width=\"3\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M80 85l3 8 8 3-8 3-3 8-3-8-8-3 8-3z\" fill=\"#2B1E16\"/><circle cx=\"80\" cy=\"96\" r=\"2\" fill=\"#fff\"/><path d=\"M120 85l3 8 8 3-8 3-3 8-3-8-8-3 8-3z\" fill=\"#2B1E16\"/><circle cx=\"120\" cy=\"96\" r=\"2\" fill=\"#fff\"/><path d=\"M80 108q20 34 40 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M90 124q10 8 20 0q-10-7-20 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"30\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(160 30 64)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"170\" cy=\"64\" rx=\"11\" ry=\"15\" transform=\"rotate(-160 170 64)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">맑음!</text></svg>"}, "rain": {"name": "우울", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><g transform=\"translate(104 2) scale(0.5)\"><path d=\"M40 30h120q16 0 16 -14q0-14-16-14q-6-14-24-12q-10-12-28-6q-16-8-30 4q-20-4-26 10q-16 0-16 14q0 18 4 18z\" fill=\"#B9C3D6\" opacity=\".95\"/><path d=\"M60 44l-4 12M90 46l-4 12M120 44l-4 12M150 46l-4 12\" stroke=\"#5AB8FF\" stroke-width=\"5\" stroke-linecap=\"round\"/></g><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M70 84l18-6M130 84l-18-6\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M71 94 q9 8 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 94 q9 8 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M73 100q-2 26 4 40\" stroke=\"#5AB8FF\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\" opacity=\".85\"/><path d=\"M127 100q2 26-4 40\" stroke=\"#5AB8FF\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\" opacity=\".85\"/><path d=\"M90 120q10-10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">비와…</text></svg>"}, "love": {"name": "몽글", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M80 105 C66 95 71 83 80 91 C89 83 94 95 80 105z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"2\"/><path d=\"M120 105 C106 95 111 83 120 91 C129 83 134 95 120 105z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"2\"/><path d=\"M90 112q10 10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M100 176c-24-14-36-26-36-40 0-11 9-18 19-18 8 0 14 5 17 11 3-6 9-11 17-11 10 0 19 7 19 18 0 14-12 26-36 40z\" fill=\"#FF4D6D\" stroke=\"#B3123A\" stroke-width=\"3.5\"/><ellipse cx=\"84\" cy=\"132\" rx=\"6\" ry=\"4\" fill=\"#fff\" opacity=\".6\" transform=\"rotate(-30 84 132)\"/><ellipse cx=\"58\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(50 58 146)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"142\" cy=\"146\" rx=\"11\" ry=\"15\" transform=\"rotate(-50 142 146)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"52.0\" y=\"166\" width=\"96\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">몽글몽글</text></svg>"}, "thanks": {"name": "고마워", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-10) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M172 40c-6-6-16 0-10 8l10 10 10-10c6-8-4-14-10-8z\" fill=\"#FF4D6D\"/><path d=\"M28 60c-4-4-11 0-7 5l7 7 7-7c4-5-3-9-7-5z\" fill=\"#FF8FA3\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q5 6 10 0q5 6 10 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"88\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(40 88 150)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"112\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(-40 112 150)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">고마워</text></svg>"}, "sorry": {"name": "미안", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(6) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M156 40q8 12 4 18q-8 2-8-8z\" fill=\"#7CC8FF\" stroke=\"#3B8FD1\" stroke-width=\"2\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M70 84l18-6M130 84l-18-6\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><ellipse cx=\"120\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"122.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><path d=\"M86 118q4-5 7 0t7 0 7 0 7 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"88\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(40 88 150)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"112\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(-40 112 150)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">미안해</text></svg>"}, "blank": {"name": "멍", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><circle cx=\"80\" cy=\"96\" r=\"4.5\" fill=\"#2B1E16\"/><circle cx=\"120\" cy=\"96\" r=\"4.5\" fill=\"#2B1E16\"/><path d=\"M93 116h14\" stroke=\"#2B1E16\" stroke-width=\"4\" stroke-linecap=\"round\"/><text x=\"146\" y=\"50\" font-size=\"26\" font-weight=\"900\" fill=\"#8A7FC9\" font-family=\"sans-serif\">…</text><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"162\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(-25 162 122)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">멍…</text></svg>"}, "lol": {"name": "히히", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(8) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M60 92q-12 6-10 16q6 4 12-4z\" fill=\"#7CC8FF\"/><path d=\"M140 92q12 6 10 16q-6 4-12-4z\" fill=\"#7CC8FF\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M71 94l10 5-10 5\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M129 94l-10 5 10 5\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M80 108q20 34 40 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M90 124q10 8 20 0q-10-7-20 0z\" fill=\"#FF7B7B\"/><ellipse cx=\"62\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(-20 62 118)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"138\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(20 138 118)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">히히</text></svg>"}, "ok": {"name": "좋아", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><path d=\"M176 30l4 10 10 4-10 4-4 10-4-10-10-4 10-4z\" fill=\"#FFD84D\"/><path d=\"M22 52l3 7 7 3-7 3-3 7-3-7-7-3 7-3z\" fill=\"#FFD84D\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"80\" cy=\"96\" rx=\"7.5\" ry=\"9.0\" fill=\"#2B1E16\"/><circle cx=\"82.5\" cy=\"92.5\" r=\"3.0\" fill=\"#fff\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M90 112q10 10 20 0\" stroke=\"#2B1E16\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"38\" cy=\"122\" rx=\"11\" ry=\"15\" transform=\"rotate(25 38 122)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"164\" cy=\"84\" rx=\"11\" ry=\"15\" transform=\"rotate(-140 164 84)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><circle cx=\"170\" cy=\"66\" r=\"9\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><circle cx=\"170\" cy=\"66\" r=\"3.5\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"2\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">좋아!</text></svg>"}, "song": {"name": "룰루", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(-8) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M71 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M111 98 q9 -10 18 0\" stroke=\"#2B1E16\" stroke-width=\"4.5\" fill=\"none\" stroke-linecap=\"round\"/><path d=\"M86 110q14 22 28 0z\" fill=\"#2B1E16\" stroke=\"#2B1E16\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"M93 120q7 6 14 0q-7-5-14 0z\" fill=\"#FF7B7B\"/><path d=\"M168 26v26a7 6 0 1 1 -4 -5v-21l16-4v22a7 6 0 1 1 -4 -5v-15z\" fill=\"#7A6BD9\"/><ellipse cx=\"62\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(-20 62 118)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"138\" cy=\"118\" rx=\"11\" ry=\"15\" transform=\"rotate(20 138 118)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"61.5\" y=\"166\" width=\"77\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">룰루~</text></svg>"}, "night": {"name": "잘자", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 200\"><defs><linearGradient id=\"G\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#D9D2F7\"/></linearGradient></defs><g transform=\"translate(100 96) scale(0.8) rotate(0) translate(-100 -100)\"><ellipse cx=\"100\" cy=\"192\" rx=\"50\" ry=\"7\" fill=\"#000\" opacity=\".1\"/><text x=\"140\" y=\"44\" font-size=\"22\" font-weight=\"900\" fill=\"#7A8BD9\" font-family=\"sans-serif\">Z</text><text x=\"160\" y=\"30\" font-size=\"16\" font-weight=\"900\" fill=\"#7A8BD9\" font-family=\"sans-serif\">z</text><text x=\"174\" y=\"18\" font-size=\"12\" font-weight=\"900\" fill=\"#7A8BD9\" font-family=\"sans-serif\">z</text><path d=\"M180 14a18 18 0 1 0 8 30a14 14 0 1 1 -8 -30z\" fill=\"#FFE27A\" stroke=\"#D9A400\" stroke-width=\"2.5\"/><path d=\"M24 40l2 5 5 2-5 2-2 5-2-5-5-2 5-2z\" fill=\"#FFE27A\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"#6A5BA8\" stroke=\"#6A5BA8\" stroke-width=\"8\"/><circle cx=\"58\" cy=\"112\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"78\" r=\"42\" fill=\"url(#G)\"/><circle cx=\"144\" cy=\"110\" r=\"34\" fill=\"url(#G)\"/><circle cx=\"78\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"124\" cy=\"142\" r=\"30\" fill=\"url(#G)\"/><circle cx=\"100\" cy=\"122\" r=\"44\" fill=\"url(#G)\"/><circle cx=\"70\" cy=\"82\" r=\"24\" fill=\"url(#G)\"/><circle cx=\"132\" cy=\"84\" r=\"24\" fill=\"url(#G)\"/><ellipse cx=\"78\" cy=\"62\" rx=\"14\" ry=\"7\" transform=\"rotate(-20 78 62)\" fill=\"#fff\" opacity=\".9\"/><ellipse cx=\"64\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><ellipse cx=\"136\" cy=\"116\" rx=\"10\" ry=\"6\" fill=\"#FF8FB0\" opacity=\".45\"/><path d=\"M71 98h18\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M111 98h18\" stroke=\"#2B1E16\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M90 112q5 6 10 0q5 6 10 0\" stroke=\"#2B1E16\" stroke-width=\"3.5\" fill=\"none\" stroke-linecap=\"round\"/><ellipse cx=\"88\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(40 88 150)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/><ellipse cx=\"112\" cy=\"150\" rx=\"11\" ry=\"15\" transform=\"rotate(-40 112 150)\" fill=\"#EEEAFE\" stroke=\"#6A5BA8\" stroke-width=\"3.5\"/></g><rect x=\"71.0\" y=\"166\" width=\"58\" height=\"30\" rx=\"15\" fill=\"#fff\" stroke=\"#6A5BA8\" stroke-width=\"3\"/><text x=\"100\" y=\"187\" text-anchor=\"middle\" font-size=\"18\" font-weight=\"800\" fill=\"#3E3550\" font-family=\"Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif\">잘자</text></svg>"}}},
+});
+const EMOJI_LIST = ["😀", "😄", "😂", "🤣", "😊", "😍", "🥰", "😘", "😎", "🤩", "🥳", "😇", "🙂", "😉", "😋", "😜", "🤔", "🤗", "🤭", "😴", "😪", "😮", "😲", "😱", "😭", "😢", "🥲", "😤", "😡", "🤬", "😳", "🥺", "🙄", "😏", "😬", "🤐", "🤒", "🤧", "😷", "🥶", "🥵", "👍", "👎", "👏", "🙌", "🙏", "💪", "👋", "✌️", "🤞", "👌", "🤙", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "💔", "💕", "💯", "🔥", "✨", "🎉", "🎂", "🎁", "⭐", "🌙", "☀️", "🌈", "☔", "🍕", "🍔", "🍜", "🍰", "☕", "🍺", "⚽", "🎮", "🎵", "📚", "💤", "✅", "❌", "❓", "❗"];
+
+function emoticonOf(id) {
+  const [pack, key] = String(id || "").split("/");
+  return (EMOTICONS[pack] && EMOTICONS[pack].items[key]) || null;
+}
+
+function emoticonImg(id) {
+  const emo = emoticonOf(id);
+  const img = el("img", "sticker");
+  img.alt = emo ? emo.name : "이모티콘";
+  if (emo) img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(emo.svg);
+  return img;
+}
+
+// 이모지만 1~3개 보내면 크게
+const ONLY_EMOJI = /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}\uFE0F?)*\s*){1,3}$/u;
+function isOnlyEmoji(text) {
+  return !!text && ONLY_EMOJI.test(text.trim());
+}
+
+let emoPack = "oni";
+function toggleEmoPanel(force) {
+  const panel = $("emo-panel");
+  const open = force !== undefined ? force : panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !open);
+  $("emo-btn").classList.toggle("on", open);
+  if (open) renderEmoGrid();
+  // 폰: 이모티콘 창을 열면 키보드는 내려서 둘이 겹치지 않게
+  if (open && phoneKeyboard() && document.activeElement === $("chat-text")) $("chat-text").blur();
+}
+
+function renderEmoGrid() {
+  document.querySelectorAll(".emo-tabs .emo-tab").forEach((t) => t.classList.toggle("on", t.dataset.pack === emoPack));
+  const grid = $("emo-grid");
+  grid.classList.toggle("emoji", emoPack === "emoji");
+  if (emoPack === "emoji") {
+    grid.replaceChildren(
+      ...EMOJI_LIST.map((e) => {
+        const b = el("button", "emo-item", e);
+        b.type = "button";
+        b.addEventListener("click", () => insertEmoji(e));
+        return b;
+      })
+    );
+    return;
+  }
+  if (EMOTICONS[emoPack] && EMOTICONS[emoPack].gift && !ownsPack(emoPack)) emoPack = "oni";
+  document.querySelectorAll(".emo-tabs .emo-tab").forEach((t) => t.classList.toggle("on", t.dataset.pack === emoPack));
+  const pack = EMOTICONS[emoPack];
+  grid.replaceChildren(
+    ...Object.entries(pack.items).map(([key, item]) => {
+      const b = el("button", "emo-item");
+      b.type = "button";
+      b.title = item.name;
+      b.setAttribute("aria-label", item.name);
+      b.appendChild(emoticonImg(emoPack + "/" + key));
+      b.addEventListener("click", () => sendEmoticon(emoPack + "/" + key));
+      return b;
+    })
+  );
+}
+
+function insertEmoji(e) {
+  const ta = $("chat-text");
+  if (ta.disabled) return;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, start) + e + ta.value.slice(end);
+  ta.selectionStart = ta.selectionEnd = start + e.length;
+  ta.dispatchEvent(new Event("input"));
+}
+
+async function sendEmoticon(id) {
+  if (!currentRoom || !currentRoom.loaded || $("chat-text").disabled) return;
+  const reply = takeReply();
+  const item = { type: "emoticon", emo: id, text: "" };
+  if (reply) item.reply = reply;
+  await sendItems([item], "😊 이모티콘");
+}
+
+$("emo-btn").addEventListener("click", () => toggleEmoPanel());
+document.querySelectorAll(".emo-tabs .emo-tab").forEach((t) =>
+  t.addEventListener("click", () => {
+    emoPack = t.dataset.pack;
+    renderEmoGrid();
+  })
+);
+
+/* ================= 대화 내용 검색 ================= */
+let searchQuery = "";
+let searchHits = [];   // 찾은 메시지 id (오래된 것 → 최근 것)
+let searchIndex = -1;  // 지금 보고 있는 결과
+let searchTimer = null;
+
+// 말풍선 글자 중 검색어 부분을 노랗게
+function highlight(node, q) {
+  const lower = q.toLowerCase();
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const t of texts) {
+    const text = t.nodeValue;
+    const low = text.toLowerCase();
+    if (!low.includes(lower)) continue;
+    const frag = document.createDocumentFragment();
+    let i = 0;
+    let at;
+    while ((at = low.indexOf(lower, i)) !== -1) {
+      frag.append(text.slice(i, at), el("mark", "hl", text.slice(at, at + q.length)));
+      i = at + q.length;
+    }
+    frag.append(text.slice(i));
+    t.replaceWith(frag);
+  }
+}
+
+function openSearch() {
+  $("msg-search").classList.remove("hidden");
+  $("msg-search-input").value = "";
+  $("msg-search-count").textContent = "";
+  setTimeout(() => $("msg-search-input").focus(), 30);
+}
+
+function closeSearch() {
+  $("msg-search").classList.add("hidden");
+  searchQuery = "";
+  searchHits = [];
+  searchIndex = -1;
+  if (currentRoom) renderMessages(false);
+}
+
+$("chat-search-btn").addEventListener("click", () => {
+  if ($("msg-search").classList.contains("hidden")) openSearch();
+  else closeSearch();
+});
+$("ms-close").addEventListener("click", closeSearch);
+$("msg-search-input").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 250);
+});
+$("msg-search-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing) {
+    e.preventDefault();
+    moveSearch(e.shiftKey ? 1 : -1); // Enter = 더 예전 결과, Shift+Enter = 더 최근
+  }
+});
+$("ms-up").addEventListener("click", () => moveSearch(-1));
+$("ms-down").addEventListener("click", () => moveSearch(1));
+
+async function runSearch() {
+  const q = $("msg-search-input").value.trim();
+  searchQuery = q;
+  if (!q || !currentRoom) {
+    searchHits = [];
+    searchIndex = -1;
+    $("msg-search-count").textContent = "";
+    renderMessages(false);
+    return;
+  }
+  const roomId = currentRoom.id;
+  $("msg-search-count").textContent = "찾는 중";
+  // 예전 대화도 찾을 수 있게 남은 대화를 불러옴 (최대 1,000개)
+  for (let pages = 0; hasMore && pages < 20; pages++) {
+    if (loadingOlder) {
+      await new Promise((r) => setTimeout(r, 150));
+      continue;
+    }
+    await loadOlder();
+    if (!currentRoom || currentRoom.id !== roomId || searchQuery !== q) return;
+  }
+  const lower = q.toLowerCase();
+  searchHits = visibleMessages()
+    .filter((m) => (m.type || "text") === "text" && !m.deleted && (m.text || "").toLowerCase().includes(lower))
+    .map((m) => m.id);
+  searchIndex = searchHits.length - 1; // 가장 최근 결과부터
+  showSearchResult();
+}
+
+function moveSearch(step) {
+  if (!searchHits.length) return;
+  searchIndex = (searchIndex + step + searchHits.length) % searchHits.length;
+  showSearchResult();
+}
+
+function showSearchResult() {
+  const count = $("msg-search-count");
+  count.textContent = searchHits.length ? `${searchIndex + 1}/${searchHits.length}` : "0개";
+  renderMessages(false);
+  const id = searchHits[searchIndex];
+  if (!id) return;
+  const row = $("msg-list").querySelector(`.msg[data-id="${CSS.escape(id)}"]`);
+  if (row) row.scrollIntoView({ block: "center" });
+}
+
+/* ================= 메시지 길게 누르기 / 오른쪽 클릭 메뉴 ================= */
+const UNSEND_LIMIT = 24 * 3600 * 1000; // 모두에게서 삭제 / 수정은 보낸 뒤 24시간까지
+let menuMsg = null;
+let longPressed = false;
+
+function attachMessageMenu(node, m) {
+  // 컴퓨터: 오른쪽 클릭
+  node.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openMessageMenu(m);
+  });
+  // 폰: 0.5초 길게 누르기
+  let timer = null;
+  node.addEventListener("touchstart", () => {
+    longPressed = false;
+    timer = setTimeout(() => {
+      longPressed = true;
+      openMessageMenu(m);
+    }, 500);
+  }, { passive: true });
+  const cancel = () => clearTimeout(timer);
+  node.addEventListener("touchend", cancel);
+  node.addEventListener("touchmove", cancel);
+  node.addEventListener("touchcancel", cancel);
+  attachSwipeReply(node, m);
+}
+
+// 말풍선을 오른쪽으로 밀면 답장 (카톡처럼)
+function attachSwipeReply(node, m) {
+  let sx = 0, sy = 0, dx = 0, mode = null, row = null, icon = null, hit = false;
+  node.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; mode = null; hit = false;
+    row = node.closest(".msg");
+  }, { passive: true });
+  node.addEventListener("touchmove", (e) => {
+    if (!row || e.touches.length !== 1) return;
+    const x = e.touches[0].clientX - sx, y = e.touches[0].clientY - sy;
+    if (!mode) {
+      if (Math.abs(x) < 8 && Math.abs(y) < 8) return;
+      mode = x > 0 && Math.abs(x) > Math.abs(y) * 1.4 && !m.deleted && !$("chat-text").disabled ? "swipe" : "scroll";
+      if (mode === "swipe") {
+        icon = el("div", "swipe-reply-icon", "↩");
+        row.style.position = "relative";
+        row.appendChild(icon);
+      }
+    }
+    if (mode !== "swipe") return;
+    dx = Math.max(0, Math.min(90, x));
+    const pull = dx < 60 ? dx : 60 + (dx - 60) * 0.3;
+    row.style.transform = `translateX(${pull}px)`;
+    icon.style.opacity = Math.min(1, dx / 60);
+    icon.style.transform = `translateY(-50%) scale(${0.6 + Math.min(1, dx / 60) * 0.5})`;
+    if (dx >= 60 && !hit) { hit = true; icon.classList.add("hit"); try { navigator.vibrate && navigator.vibrate(10); } catch (er) { /* 괜찮음 */ } }
+    if (dx < 60 && hit) { hit = false; icon.classList.remove("hit"); }
+  }, { passive: true });
+  const end = () => {
+    if (mode === "swipe" && row) {
+      row.style.transition = "transform 0.2s ease-out";
+      row.style.transform = "";
+      const r = row, ic = icon;
+      setTimeout(() => { r.style.transition = ""; if (ic) ic.remove(); }, 220);
+      if (hit) { longPressed = true; setReply(m); }
+    }
+    mode = null; row = null; icon = null;
+  };
+  node.addEventListener("touchend", end);
+  node.addEventListener("touchcancel", end);
+}
+
+function openMessageMenu(m) {
+  menuMsg = m;
+  $("mm-reply").classList.toggle("hidden", !!m.deleted || !!(currentRoom && $("chat-text").disabled));
+  $("mm-edit").classList.toggle("hidden", !canEdit(m));
+  const mine = m.sender === myPhone;
+  const isImage = m.type === "image";
+  const isEmo = m.type === "emoticon";
+  const isVoice = m.type === "voice";
+  $("msg-menu-preview").textContent = isImage ? "사진" : isEmo ? "이모티콘" : isVoice ? "🎤 음성 메시지" : m.text;
+  $("mm-copy").classList.toggle("hidden", isImage || isEmo || isVoice);
+  $("mm-save").classList.toggle("hidden", !isImage || !safeImage(m.image));
+  $("mm-unsend").classList.toggle("hidden", !(mine && Date.now() - m.clientAt < UNSEND_LIMIT));
+  $("mm-report").classList.toggle("hidden", mine || !!m.deleted || m.type === "system" || !m.sender);
+  renderMenuReacts(m);
+  if (m.type === "poll") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "📊 " + ((m.poll && m.poll.q) || ""); }
+  openModal("msg-menu");
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    // 파일로 열었거나 권한이 없을 때 예전 방식으로
+    const ta = el("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+}
+
+/* ---------- 답장 ---------- */
+let replyTo = null; // { roomId, id, sender, text }
+
+function replyPreview(m) {
+  if (m.deleted) return "삭제된 메시지";
+  if (m.type === "image") return m.expired ? "사진 (기간 지남)" : "사진";
+  if (m.type === "voice") return `🎤 음성 메시지 (${fmtDur(m.dur || 0)})`;
+  if (m.type === "poll") return `📊 투표: ${(m.poll && m.poll.q) || ""}`;
+  if (m.type === "emoticon") {
+    const emo = emoticonOf(m.emo);
+    return emo ? `이모티콘 (${emo.name})` : "이모티콘";
+  }
+  return String(m.text || "").replace(/\s+/g, " ").slice(0, 80);
+}
+
+function setReply(m) {
+  replyTo = m && currentRoom ? { roomId: currentRoom.id, id: m.id, sender: m.sender, text: replyPreview(m) } : null;
+  if (replyTo && editing) cancelEdit(false);
+  renderComposeBar();
+  if (replyTo) $("chat-text").focus();
+}
+
+// 입력창 위 막대: 답장 중 / 수정 중
+function renderComposeBar() {
+  const bar = $("reply-bar");
+  if (editing) {
+    bar.classList.remove("hidden");
+    $("reply-name").textContent = "메시지 수정 중";
+    $("reply-text").textContent = editing.original;
+    return;
+  }
+  bar.classList.toggle("hidden", !replyTo);
+  if (!replyTo) return;
+  $("reply-name").textContent = replyTo.sender === myPhone ? "나에게 답장" : `${nameOf(replyTo.sender)}에게 답장`;
+  $("reply-text").textContent = replyTo.text;
+}
+
+/* ---------- 메시지 수정 (내 글, 24시간 안) ---------- */
+let editing = null; // { roomId, id, clientAt, original }
+
+function canEdit(m) {
+  return !!m && m.sender === myPhone && m.type === "text" && !m.deleted && Date.now() - m.clientAt < UNSEND_LIMIT
+    && !!currentRoom && !$("chat-text").disabled;
+}
+
+function startEdit(m) {
+  replyTo = null;
+  editing = { roomId: currentRoom.id, id: m.id, clientAt: m.clientAt, original: m.text || "" };
+  chatText.value = m.text || "";
+  autoGrow();
+  $("send-btn").disabled = !chatText.value.trim();
+  renderComposeBar();
+  chatText.focus();
+  chatText.setSelectionRange(chatText.value.length, chatText.value.length);
+}
+
+function cancelEdit(clearInput = true) {
+  if (!editing) return;
+  editing = null;
+  if (clearInput) {
+    chatText.value = "";
+    autoGrow();
+    $("send-btn").disabled = true;
+  }
+  renderComposeBar();
+}
+
+async function saveEdit(text) {
+  const ed = editing;
+  const room = currentRoom;
+  if (!ed || !room || room.id !== ed.roomId) return cancelEdit();
+  if (text === ed.original) return cancelEdit();
+  if (Date.now() - ed.clientAt >= UNSEND_LIMIT) {
+    cancelEdit();
+    toast("보낸 지 24시간이 지나서 수정할 수 없어요");
+    return;
+  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, "rooms", room.id, "messages", ed.id), { text, edited: true, editedAt: Date.now() });
+  // 마지막 메시지면 채팅 목록 미리보기도 바꿈
+  if (room.lastAt === ed.clientAt) batch.update(doc(db, "rooms", room.id), { lastMessage: text.slice(0, 200) });
+  cancelEdit();
+  try {
+    await batch.commit();
+    patchLocalMessage(ed.id, { text, edited: true });
+  } catch (err) {
+    console.error(err);
+    toast("수정하지 못했어요");
+  }
+}
+
+$("mm-edit").addEventListener("click", () => {
+  const m = menuMsg;
+  closeModal("msg-menu");
+  if (!canEdit(m)) {
+    toast("보낸 지 24시간이 지나서 수정할 수 없어요");
+    return;
+  }
+  startEdit(m);
+});
+
+// 보낼 때 붙일 답장 정보 (다른 방이면 안 붙임)
+function takeReply() {
+  if (!replyTo || !currentRoom || replyTo.roomId !== currentRoom.id) return null;
+  const r = { id: replyTo.id, sender: replyTo.sender, text: replyTo.text };
+  setReply(null);
+  return r;
+}
+
+$("mm-reply").addEventListener("click", () => {
+  if (!menuMsg) return;
+  closeModal("msg-menu");
+  setReply(menuMsg);
+});
+$("reply-cancel").addEventListener("click", () => {
+  if (editing) cancelEdit();
+  else setReply(null);
+});
+
+// 답장 인용 박스
+function makeReplyQuote(reply) {
+  const q = el("div", "reply-quote");
+  const original = roomMessages.find((x) => x.id === reply.id);
+  const who = reply.sender === myPhone ? "나" : nameOf(reply.sender);
+  q.appendChild(el("div", "rq-name", `${who}에게 답장`));
+  q.appendChild(el("div", "rq-text", original && original.deleted ? "삭제된 메시지" : String(reply.text || "")));
+  q.addEventListener("click", () => jumpToMessage(reply.id));
+  return q;
+}
+
+function jumpToMessage(id) {
+  const row = [...$("msg-list").querySelectorAll(".msg")].find((r) => r.dataset.id === id || (r.dataset.ids || "").split(",").includes(id));
+  if (!row) {
+    toast("예전 메시지라 위에서 '이전 대화 더 보기'를 눌러 주세요");
+    return;
+  }
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  row.classList.remove("flash");
+  void row.offsetWidth;
+  row.classList.add("flash");
+}
+
+$("mm-copy").addEventListener("click", async () => {
+  if (!menuMsg) return;
+  await copyText(menuMsg.text || "");
+  closeModal("msg-menu");
+  toast("복사했어요");
+});
+
+$("mm-save").addEventListener("click", () => {
+  if (!menuMsg) return;
+  const a = el("a");
+  const src = safeImage(menuMsg.image);
+  if (!src) return;
+  a.href = src;
+  a.download = `onchat-${menuMsg.clientAt}.jpg`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  closeModal("msg-menu");
+});
+
+// 모두에게서 삭제: 내용을 지우고 "삭제된 메시지입니다."로 표시
+$("mm-unsend").addEventListener("click", async () => {
+  const m = menuMsg;
+  const room = currentRoom;
+  if (!m || !room) return;
+  if (Date.now() - m.clientAt >= UNSEND_LIMIT) {
+    toast("보낸 지 24시간이 지나서 모두에게서 삭제할 수 없어요");
+    closeModal("msg-menu");
+    return;
+  }
+  if (!confirm("모두에게서 삭제할까요? 상대방 화면에서도 지워져요.")) return;
+
+  const batch = writeBatch(db);
+  const wipe = { deleted: true, text: "", image: "" };
+  if (m.type === "emoticon") wipe.emo = "";
+  if (m.type === "voice") wipe.audio = "";
+  batch.update(doc(db, "rooms", room.id, "messages", m.id), wipe);
+  if (room.lastAt === m.clientAt) {
+    // 방 목록 미리보기도 바꿈
+    batch.update(doc(db, "rooms", room.id), { lastMessage: "삭제된 메시지입니다." });
+  }
+  try {
+    await batch.commit();
+    closeModal("msg-menu");
+    patchLocalMessage(m.id, { deleted: true, text: "", image: "", audio: "" });
+    if (voicePlaying && voicePlaying.id === m.id) stopVoicePlay();
+    if (editing && editing.id === m.id) cancelEdit();
+  } catch (err) {
+    console.error(err);
+    toast("삭제하지 못했어요");
+  }
+});
+
+// 나에게서 삭제: 내 화면에서만 안 보이게 (다른 기기에서도 안 보임)
+$("mm-hide").addEventListener("click", async () => {
+  const m = menuMsg;
+  if (!m || !currentRoom) return;
+  try {
+    await updateDoc(doc(db, "rooms", currentRoom.id, "messages", m.id), {
+      hiddenFor: arrayUnion(myPhone),
+    });
+    closeModal("msg-menu");
+    patchLocalMessage(m.id, { hiddenFor: [...(m.hiddenFor || []), myPhone] });
+  } catch (err) {
+    console.error(err);
+    toast("삭제하지 못했어요");
+  }
+});
+
+/* ================= 메시지 보내기 ================= */
+const chatText = $("chat-text");
+
+function autoGrow() {
+  chatText.style.height = "auto";
+  chatText.style.height = Math.min(chatText.scrollHeight, 110) + "px";
+  $("send-btn").disabled = chatText.value.trim() === "" || chatText.disabled;
+}
+chatText.addEventListener("input", () => {
+  autoGrow();
+  if (chatText.value.trim()) sendTyping();
+  else clearTyping();
+});
+
+// 컴퓨터: Enter = 보내기, Shift+Enter = 줄바꿈
+// 폰: Enter = 줄바꿈 (보내기는 ➤ 버튼) — 카톡처럼
+// isComposing: 한글 조합 중 Enter는 무시 (안 그러면 마지막 글자가 한 번 더 보내짐)
+chatText.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !phoneKeyboard()) {
+    e.preventDefault();
+    sendText();
+  }
+});
+
+$("chat-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendText();
+});
+
+async function sendText() {
+  const text = chatText.value.trim();
+  if (!text || !currentRoom || !currentRoom.loaded) return;
+  chatText.value = "";
+  autoGrow();
+  chatText.focus();
+  clearTyping();
+  if (editing) {
+    await saveEdit(text);
+    return;
+  }
+  const reply = takeReply();
+  // 알림(애플워치)에는 짧게: 줄바꿈은 한 칸으로, 60자 넘으면 …
+  const short = text.replace(/\s+/g, " ").trim();
+  await sendItems([reply ? { type: "text", text, reply } : { type: "text", text }], (reply ? "↩ " : "") + (short.length > 60 ? short.slice(0, 60) + "…" : short));
+}
+
+// 사진 보내기 (한 번에 최대 10장)
+const MAX_PHOTOS = 10;
+$("attach-btn").addEventListener("click", () => $("photo-input").click());
+
+$("photo-input").addEventListener("change", async (e) => {
+  let files = [...e.target.files];
+  e.target.value = "";
+  if (!files.length || !currentRoom) return;
+  const room = currentRoom; // 압축하는 동안 다른 방으로 가도 원래 방으로 보냄
+  if (files.length > MAX_PHOTOS) {
+    toast(`사진은 한 번에 ${MAX_PHOTOS}장까지 보낼 수 있어요`);
+    files = files.slice(0, MAX_PHOTOS);
+  }
+
+  $("attach-btn").disabled = true;
+  toast(files.length > 1 ? `사진 ${files.length}장 보내는 중...` : "사진 보내는 중...");
+  try {
+    // 여러 장이면 한 번에 보내는 양(10MB)을 넘지 않게 장당 조금 더 작게
+    const maxBytes = files.length > 1 ? 450000 : 700000;
+    const images = [];
+    for (const f of files) {
+      images.push(await compressImage(f, { maxSide: 1280, quality: 0.75, maxBytes }));
+    }
+    const groupId = images.length > 1 ? "g" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) : null;
+    const items = images.map((image) =>
+      groupId ? { type: "image", image, text: "", groupId } : { type: "image", image, text: "" }
+    );
+    await sendItems(items, images.length > 1 ? `📷 사진 ${images.length}장` : "📷 사진", null, room);
+  } catch (err) {
+    toast(err.message || "사진을 보내지 못했어요");
+  } finally {
+    $("attach-btn").disabled = chatText.disabled;
+  }
+});
+
+/* ---------- 실제로 보내기 (실패하면 ! 표시로 남겨둠) ---------- */
+const failedSends = new Map(); // 방 번호 → [{ id, items, preview }]
+function failedOf(roomId) {
+  return failedSends.get(roomId) || [];
+}
+
+// 메시지 저장 + 방 정보 갱신을 한 번에 (둘 중 하나만 되는 일 없게)
+async function sendItems(items, preview, retryId = null, room = currentRoom) {
+  if (!room) return false;
+
+  // 인터넷이 끊겨 있으면 저장해 뒀다가 연결되면 자동으로 보내요
+  if (!navigator.onLine) {
+    keepFailed(room.id, items, preview, retryId);
+    if (!retryId) toast("📶 인터넷이 없어요. 연결되면 자동으로 보낼게요");
+    return false;
+  }
+
+  const now = Date.now();
+  const lastAt = now + items.length - 1;
+  const batch = writeBatch(db);
+  items.forEach((item, i) => {
+    const msgRef = doc(collection(db, "rooms", room.id, "messages")); // 새 메시지 자리 (자동 ID)
+    batch.set(msgRef, { ...item, sender: myPhone, clientAt: now + i, createdAt: serverTimestamp() });
+  });
+
+  const roomUpdate = {
+    lastMessage: preview,
+    lastAt,
+    lastSender: myPhone,
+    [`lastRead.${myPhone}`]: lastAt,
+  };
+  // 받을 사람: 단톡은 지금 멤버, 1:1은 상대가 나갔어도 다시 불러옴 (카톡 방식)
+  let recipients = room.members.filter((p) => p !== myPhone);
+  if (!isGroup(room)) {
+    const partner = dmPartner(room);
+    recipients = [partner];
+    if (!room.members.includes(partner)) {
+      roomUpdate.members = arrayUnion(partner);
+      roomUpdate[`joinedAt.${partner}`] = now;
+    }
+  }
+  recipients.forEach((p) => (roomUpdate[`unread.${p}`] = increment(1)));
+  batch.update(doc(db, "rooms", room.id), roomUpdate);
+
+  try {
+    await batch.commit();
+    if (retryId) dropFailed(room.id, retryId);
+    requestPush(room.id, room);
+    statBump(items);
+    return true;
+  } catch (err) {
+    console.warn(err);
+    keepFailed(room.id, items, preview, retryId);
+    if (!retryId) toast("메시지를 보내지 못했어요. 연결이 좋아지면 다시 보낼게요");
+    return false;
+  }
+}
+
+function keepFailed(roomId, items, preview, retryId) {
+  if (!retryId) {
+    const entry = { id: "f" + Date.now() + Math.random().toString(36).slice(2, 6), items, preview, at: Date.now() };
+    failedSends.set(roomId, [...failedOf(roomId), entry]);
+  } else {
+    const e = failedOf(roomId).find((f) => f.id === retryId);
+    if (e) e.tries = (e.tries || 0) + 1;
+  }
+  saveOutbox();
+  if (currentRoom && currentRoom.id === roomId) renderMessages(true);
+}
+
+function dropFailed(roomId, id) {
+  failedSends.set(roomId, failedOf(roomId).filter((f) => f.id !== id));
+  saveOutbox();
+  if (currentRoom && currentRoom.id === roomId) renderMessages(false);
+}
+
+// 못 보낸 메시지는 폰에 저장 (앱을 껐다 켜도 남아 있어요)
+const outboxKey = () => "onchat-outbox-" + myPhone;
+function saveOutbox() {
+  if (!myPhone) return;
+  const obj = {};
+  for (const [rid, list] of failedSends) if (list.length) obj[rid] = list;
+  try {
+    const json = JSON.stringify(obj);
+    if (json === "{}") localStorage.removeItem(outboxKey());
+    else if (json.length < 3000000) localStorage.setItem(outboxKey(), json);
+  } catch (e) { /* 저장 공간이 꽉 차면 이번 실행에서만 기억 */ }
+}
+function loadOutbox() {
+  try {
+    const obj = JSON.parse(localStorage.getItem(outboxKey()) || "{}");
+    for (const rid of Object.keys(obj)) if (Array.isArray(obj[rid]) && !failedSends.has(rid)) failedSends.set(rid, obj[rid]);
+  } catch (e) { /* 괜찮음 */ }
+}
+let flushing = false;
+async function flushOutbox() {
+  if (flushing || !navigator.onLine || !myPhone || !roomsLoaded) return;
+  flushing = true;
+  let sent = 0;
+  try {
+    for (const [rid, list] of [...failedSends]) {
+      const room = allRooms.find((r) => r.id === rid);
+      if (!room) continue;
+      for (const entry of [...list]) {
+        if ((entry.tries || 0) >= 5) continue; // 5번 넘게 실패하면 직접 다시 보내기
+        if (await sendItems(entry.items, entry.preview, entry.id, room)) sent++;
+        else if (!navigator.onLine) return;
+      }
+    }
+  } finally {
+    flushing = false;
+    if (sent) toast(`📶 못 보낸 메시지 ${sent}개를 보냈어요`);
+  }
+}
+function updateOffline() {
+  $("offline-pill").classList.toggle("hidden", navigator.onLine || !myPhone);
+}
+window.addEventListener("offline", updateOffline);
+window.addEventListener("online", () => { updateOffline(); setTimeout(flushOutbox, 800); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(flushOutbox, 1200); });
+
+let failMenuEntry = null;
+function openFailMenu(entry) {
+  failMenuEntry = entry;
+  openModal("fail-menu");
+}
+$("fm-retry").addEventListener("click", async () => {
+  const entry = failMenuEntry;
+  closeModal("fail-menu");
+  if (entry && currentRoom) await sendItems(entry.items, entry.preview, entry.id);
+});
+$("fm-delete").addEventListener("click", () => {
+  const entry = failMenuEntry;
+  closeModal("fail-menu");
+  if (entry && currentRoom) dropFailed(currentRoom.id, entry.id);
+});
+
+/* ================= 오래된 사진 정리 ================= */
+// 무료 저장 공간(1GB)이 차지 않게, 내가 보낸 사진 중 30일 지난 건 사진만 지움 ("기간이 지난 사진이에요")
+// 하루에 한 번, 이어서 정리한 위치를 기억해서 같은 메시지를 또 읽지 않음
+const PHOTO_KEEP_DAYS = 30;
+let cleanupScheduled = false;
+
+async function cleanupOldPhotos(mySession) {
+  if (mySession !== session || !myPhone) return;
+  const key = "onchat-cleanup:" + myPhone;
+  let state = {};
+  try { state = JSON.parse(localStorage.getItem(key) || "{}"); } catch (e) { state = {}; }
+  if (Date.now() - (state.at || 0) < 24 * 3600 * 1000) return;
+  const cutoff = Date.now() - PHOTO_KEEP_DAYS * 24 * 3600 * 1000;
+  const done = state.done || {};
+  let cleaned = 0;
+
+  for (const room of allRooms) {
+    if (mySession !== session) return;
+    const join = myJoinOf(room);
+    if ((done[room.id] || 0) >= cutoff || (room.lastAt || 0) < join) continue;
+    let after = Math.max(done[room.id] || 0, join - 1);
+    // 한 방에 최대 300개씩 읽음 (나머지는 다음 날)
+    const snap = await getDocs(
+      query(
+        collection(db, "rooms", room.id, "messages"),
+        where("clientAt", ">=", join),
+        where("clientAt", "<", cutoff),
+        orderBy("clientAt"),
+        startAfter(after),
+        limit(300)
+      )
+    );
+    if (mySession !== session) return;
+    const batch = writeBatch(db);
+    let n = 0;
+    for (const d of snap.docs) {
+      const m = d.data();
+      if (m.sender === myPhone && m.type === "image" && m.image) {
+        batch.update(doc(db, "rooms", room.id, "messages", d.id), { image: "", expired: true });
+        n++;
+      }
+      after = Math.max(after, m.clientAt || 0);
+    }
+    if (n) await batch.commit();
+    cleaned += n;
+    done[room.id] = snap.docs.length === 300 ? after : cutoff;
+  }
+  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), done })); } catch (e) { /* 괜찮음 */ }
+  if (cleaned) console.log(`오래된 사진 ${cleaned}장 정리`);
+}
+
+/* ================= 프로필 실시간 반영 ================= */
+const userWatch = new Map(); // 번호 → 감시 끄기
+const changedUsers = new Set();
+let userFlushTimer = null;
+
+function watchUser(phone) {
+  if (!phone || phone === myPhone || userWatch.has(phone)) return;
+  const mySession = session;
+  const stop = onSnapshot(
+    doc(db, "users", phone),
+    (snap) => {
+      if (mySession !== session || !snap.exists()) return;
+      cacheUser(snap.data());
+      changedUsers.add(phone);
+      clearTimeout(userFlushTimer);
+      userFlushTimer = setTimeout(flushUserChanges, 60); // 여러 명 한꺼번에 바뀌면 한 번만 다시 그림
+    },
+    (e) => console.warn(e)
+  );
+  userWatch.set(phone, stop);
+}
+
+function stopUserWatch() {
+  userWatch.forEach((s) => s());
+  userWatch.clear();
+  changedUsers.clear();
+  clearTimeout(userFlushTimer);
+}
+
+function rebuildFriends() {
+  friends = [...friendSet]
+    .map((p) => userInfo.get(p))
+    .filter(Boolean)
+    .map(withAlias)
+    .sort((a, b) => a.nickname.localeCompare(b.nickname, "ko"));
+  friends.forEach((f) => watchPresence(f.phone));
+  renderFriends();
+}
+
+function flushUserChanges() {
+  const changed = new Set(changedUsers);
+  changedUsers.clear();
+  if (!myPhone) return;
+  rebuildFriends();
+  applyRoomFilter();
+  if (currentRoom && currentRoom.loaded && currentRoom.members.some((p) => changed.has(p))) {
+    fillTitle($("chat-title"), currentRoom);
+    renderMessages(false);
+  }
+  // 보고 있는 프로필이 바뀌었으면 다시 그림
+  if (profileShown && changed.has(profileShown.phone) && !$("profile-modal").classList.contains("hidden")) {
+    refreshProfileView();
+  }
+}
+
+/* ================= 접속 중 / 입력 중 (Realtime Database) ================= */
+// Firestore엔 "창 닫히면 자동으로 지우기" 기능이 없어서, 이것만 Realtime Database를 씀
+const presence = new Map();      // 번호 → { online, lastSeen }
+const presenceWatch = new Map(); // 번호 → 감시 끄기 함수
+let presenceStops = [];
+
+// 접속 정보는 계정 ID(uid)로 저장 (Realtime Database 규칙이 전화번호를 모르기 때문)
+let myConnRef = null;
+let serverOffset = 0;      // 내 폰 시계와 서버 시계 차이
+const WATCH_FRESH = 75000; // "보는 중" 표시가 이 시간 안에 새로 찍혀야 진짜 보는 중
+// 값: 보는 중이면 서버 시간(30초마다 새로 찍음), 내렸으면 0
+// 예전엔 1로 저장했는데, 아이폰은 앱을 내리면 바로 재워서 0으로 못 바꾸고 1이 남음
+// → 서버가 "보고 있네" 하고 알림을 안 보내던 문제가 있었음
+function presenceValue() {
+  return document.visibilityState === "visible" ? rtdbNow() : 0;
+}
+function setPresenceValue() {
+  // 연결을 끊었다가 다시 켜는 중이면 새 접속 정보가 따로 만들어짐 (예전 것에 쓰면 안 지워진 채 남음)
+  if (myConnRef && !rtdbOff) dbSet(myConnRef, presenceValue()).catch(() => {});
+}
+document.addEventListener("visibilitychange", setPresenceValue);
+window.addEventListener("pagehide", () => { if (myConnRef && !rtdbOff) dbSet(myConnRef, 0).catch(() => {}); });
+function isWatchingValue(c) {
+  if (c === 1) return true; // 아직 업데이트 안 한 친구 폰 (예전 방식)
+  return typeof c === "number" && c > 1 && Date.now() + serverOffset - c < WATCH_FRESH;
+}
+
+function startPresence() {
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (!uid) return;
+  let myConn = null;
+  const lastSeenRef = dbRef(rtdb, `presence/${uid}/lastSeen`);
+  const stop = onValue(dbRef(rtdb, ".info/connected"), async (snap) => {
+    if (snap.val() !== true) return;
+    try {
+      myConn = dbPush(dbRef(rtdb, `presence/${uid}/conns`)); // 기기(창)마다 하나
+      await onDisconnect(myConn).remove();
+      await onDisconnect(lastSeenRef).set(rtdbNow());
+      // 값: 1 = 앱을 보고 있음, 0 = 켜져만 있음 (보고 있으면 서버 알림을 안 받음)
+      await dbSet(myConn, presenceValue());
+      myConnRef = myConn;
+    } catch (e) {
+      console.warn("접속 표시를 저장하지 못했어요 (Realtime Database 규칙 확인)", e);
+    }
+  });
+  const stopOffset = onValue(dbRef(rtdb, ".info/serverTimeOffset"), (s) => { serverOffset = Number(s.val()) || 0; });
+  const beat = setInterval(() => { if (document.visibilityState === "visible") setPresenceValue(); }, 30000);
+  presenceStops.push(() => {
+    stop();
+    stopOffset();
+    clearInterval(beat);
+    myConnRef = null;
+    if (myConn) {
+      dbRemove(myConn).catch(() => {});
+      dbSet(lastSeenRef, Date.now()).catch(() => {});
+    }
+  });
+}
+
+function stopPresence() {
+  presenceStops.forEach((s) => s());
+  presenceStops = [];
+  presenceWatch.forEach((s) => s());
+  presenceWatch.clear();
+  presence.clear();
+}
+
+function watchPresence(phone) {
+  if (!phone || phone === myPhone || presenceWatch.has(phone)) return;
+  const uid = userOf(phone).uid;
+  if (!uid) return; // 예전 버전 프로필(계정 연결 전)은 접속 표시 없음
+  const stop = onValue(
+    dbRef(rtdb, `presence/${uid}`),
+    (snap) => {
+      const v = snap.val() || {};
+      const conns = v.conns ? Object.values(v.conns) : [];
+      presence.set(phone, {
+        online: conns.length > 0,
+        conns, // 보는 중인지는 쓸 때 시간으로 다시 확인 (isWatchingValue)
+        lastSeen: v.lastSeen || 0,
+      });
+      onPresenceChange(phone);
+    },
+    (e) => console.warn(e)
+  );
+  presenceWatch.set(phone, stop);
+}
+
+function isOnline(phone) {
+  return !!(presence.get(phone) && presence.get(phone).online);
+}
+
+function onPresenceChange(phone) {
+  if (friendSet.has(phone)) renderFriends();
+  if (currentRoom && !isGroup(currentRoom) && dmPartner(currentRoom) === phone) renderChatSub();
+}
+
+// 1:1 방 제목 아래: "접속 중" / "5분 전 접속"
+function renderChatSub() {
+  const sub = $("chat-sub");
+  if (!currentRoom || isGroup(currentRoom)) {
+    sub.textContent = "";
+    return;
+  }
+  const p = presence.get(dmPartner(currentRoom));
+  sub.classList.toggle("on", !!(p && p.online));
+  if (!p) sub.textContent = "";
+  else if (p.online) sub.textContent = "접속 중";
+  else if (p.lastSeen) sub.textContent = lastSeenText(p.lastSeen);
+  else sub.textContent = "";
+}
+
+function lastSeenText(ms) {
+  const min = Math.floor((Date.now() - ms) / 60000);
+  if (min < 1) return "방금 전 접속";
+  if (min < 60) return `${min}분 전 접속`;
+  const hours = Math.floor(min / 60);
+  if (hours < 24) return `${hours}시간 전 접속`;
+  const days = Math.floor(hours / 24);
+  return days < 7 ? `${days}일 전 접속` : "접속한 지 오래됨";
+}
+setInterval(() => {
+  if (!document.hidden) renderChatSub();
+}, 60000);
+
+// 입력 중: 글자 칠 때 3초에 한 번만 저장, 6초 넘게 소식 없으면 안 보이게
+let typingState = {};
+let typingStop = null;
+let lastTypingSent = 0;
+
+function listenTyping(roomId) {
+  typingState = {};
+  typingStop = onValue(
+    dbRef(rtdb, `typing/${roomId}`),
+    (snap) => {
+      typingState = snap.val() || {};
+      renderTyping();
+    },
+    (e) => console.warn(e)
+  );
+}
+setInterval(() => {
+  // 채팅방 안에서 누가 입력 중일 때만 (입력 표시 지우기용)
+  if (!document.hidden && currentRoom && Object.keys(typingState).length) renderTyping();
+}, 2000);
+
+function renderTyping() {
+  const line = $("typing-line");
+  if (!currentRoom || !currentRoom.loaded) {
+    line.classList.add("hidden");
+    return;
+  }
+  const now = Date.now();
+  const who = Object.values(typingState)
+    .filter((v) => v && v.p !== myPhone && now - v.t < 6000 && currentRoom.members.includes(v.p) && !blocked.has(v.p))
+    .map((v) => nameOf(v.p));
+  if (who.length === 0) {
+    line.classList.add("hidden");
+    return;
+  }
+  line.textContent = who.length === 1 ? `${who[0]}님이 입력 중...` : `${who[0]}님 외 ${who.length - 1}명이 입력 중...`;
+  line.classList.remove("hidden");
+}
+
+function sendTyping() {
+  if (!currentRoom || !myPhone) return;
+  const now = Date.now();
+  if (now - lastTypingSent < 3000) return;
+  lastTypingSent = now;
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (!uid) return;
+  const r = dbRef(rtdb, `typing/${currentRoom.id}/${uid}`);
+  dbSet(r, { p: myPhone, t: now }).catch(() => {});
+  onDisconnect(r).remove().catch(() => {});
+}
+
+function clearTyping(roomId) {
+  const id = roomId || (currentRoom && currentRoom.id);
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (id && uid && lastTypingSent) {
+    dbRemove(dbRef(rtdb, `typing/${id}/${uid}`)).catch(() => {});
+  }
+  lastTypingSent = 0;
+}
+
+/* ================= 톡챗 (보이스톡, WebRTC) ================= */
+// 연결 신호(제안/응답/주소)는 Firestore calls/{id} 로 주고받고, 목소리는 두 폰이 직접 주고받음
+const CALL_RING_MS = 40000; // 40초 안 받으면 부재중
+let call = null;            // 지금 통화 { id, role, partner, roomId, pc, stream, state, ... }
+const seenCalls = new Set();
+
+function talkSupported() {
+  return !!(window.RTCPeerConnection && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+
+// 연결 도우미 서버 목록 (알림 서버에 중계(TURN)가 설정돼 있으면 그것도 씀)
+async function iceServers() {
+  const base = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+  if (!PUSH_URL) return base;
+  try {
+    const res = await pushApi("/ice", {});
+    if (res && res.ok) {
+      const j = await res.json();
+      if (Array.isArray(j.iceServers) && j.iceServers.length) {
+        return j.iceServers.map((sv) => ({ ...sv, urls: [].concat(sv.urls).filter((u) => !/:53(\?|$)/.test(u)) }));
+      }
+    }
+  } catch (e) { /* 기본값으로 */ }
+  return base;
+}
+
+/* ---------- 화면 ---------- */
+function showCallScreen() {
+  const u = userOf(call.partner);
+  paintAvatar($("call-avatar"), u);
+  $("call-name").textContent = u.nickname;
+  renderCallScreen();
+  $("call-screen").classList.remove("hidden");
+}
+function renderCallScreen() {
+  if (!call) return;
+  const incoming = call.role === "callee" && call.state === "ringing";
+  $("call-screen").classList.toggle("ringing", call.state === "ringing");
+  $("call-accept").classList.toggle("hidden", !incoming);
+  $("call-decline").classList.toggle("hidden", !incoming);
+  $("call-hang").classList.toggle("hidden", incoming);
+  $("call-mute").classList.toggle("hidden", incoming);
+  $("call-mute").classList.toggle("on", !!call.muted);
+  $("call-speaker").classList.toggle("hidden", incoming);
+  $("call-speaker").classList.toggle("on", !!call.speaker && !call.autoFix);
+  let status = "";
+  if (call.state === "ringing") status = call.role === "caller" ? "톡챗 거는 중..." : "톡챗이 왔어요";
+  else if (call.state === "connecting") status = "연결 중...";
+  else if (call.state === "connected") status = formatDuration(Date.now() - call.connectedAt);
+  $("call-status").textContent = status;
+}
+function formatDuration(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60), ss = String(sec % 60).padStart(2, "0");
+  return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${ss}` : `${String(m).padStart(2, "0")}:${ss}`;
+}
+
+/* ---------- 신호음 ---------- */
+let toneTimer = null;
+function playTones(kind) {
+  stopTones();
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (!audioCtx) return;
+  clearTimeout(audioSleepTimer);
+  audioCtx.resume().catch(() => {});
+  const beep = (freqs, len) => {
+    const now = audioCtx.currentTime;
+    freqs.forEach(([f, start]) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, now + start);
+      g.gain.exponentialRampToValueAtTime(kind === "ring" ? 0.3 : 0.12, now + start + 0.03);
+      g.gain.setValueAtTime(kind === "ring" ? 0.3 : 0.12, now + start + len - 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + start + len);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(now + start); o.stop(now + start + len + 0.05);
+    });
+  };
+  // ring: 받는 쪽 "띠리링 띠리링", back: 거는 쪽 "뚜─ 뚜─"
+  const once = kind === "ring"
+    ? () => beep([[1046, 0], [1318, 0.18], [1046, 0.36], [1318, 0.54]], 0.16)
+    : () => beep([[425, 0]], 1.0);
+  once();
+  toneTimer = setInterval(once, kind === "ring" ? 2000 : 3000);
+}
+function stopTones() {
+  clearInterval(toneTimer);
+  toneTimer = null;
+  sleepAudioSoon();
+}
+
+/* ---------- 연결 ---------- */
+function sendCandidate(c, cand) {
+  setDoc(doc(collection(db, "calls", c.id, "cand")), { from: myPhone, c: cand, at: Date.now() }).catch(() => {});
+}
+function makePeer(servers) {
+  const c = call;
+  const pc = new RTCPeerConnection({ iceServers: servers });
+  c.outbox = c.outbox || [];
+  pc.onicecandidate = (e) => {
+    if (!e.candidate || call !== c) return;
+    const cand = e.candidate.toJSON();
+    // 통화 기록(calls 문서)이 만들어지기 전엔 모아 뒀다가 보냄
+    if (c.docReady) sendCandidate(c, cand);
+    else c.outbox.push(cand);
+  };
+  pc.ontrack = (e) => {
+    const a = $("call-audio");
+    c.remote = e.streams[0] || new MediaStream([e.track]);
+    a.srcObject = c.remote;
+    a.play().catch(() => {});
+    applySpeaker();
+  };
+  pc.onconnectionstatechange = () => {
+    if (call !== c) return;
+    const st = pc.connectionState;
+    if (st === "connected") markConnected();
+    else if (st === "failed") hangUp("failed");
+    else if (st === "disconnected") {
+      // 잠깐 끊겼다 돌아올 수 있어서 10초 기다림
+      clearTimeout(c.dropTimer);
+      c.dropTimer = setTimeout(() => {
+        if (call === c && pc.connectionState !== "connected") hangUp("failed");
+      }, 10000);
+    }
+  };
+  return pc;
+}
+
+// 상대가 보낸 연결 주소 받기 (상대 설명이 들어오기 전 것은 모아 뒀다가)
+function listenCandidates() {
+  const c = call;
+  const seen = new Set();
+  c.pending = [];
+  const stop = onSnapshot(
+    query(collection(db, "calls", c.id, "cand"), where("from", "==", c.partner)),
+    (snap) => {
+      if (call !== c) return;
+      for (const d of snap.docs) {
+        if (seen.has(d.id)) continue;
+        seen.add(d.id);
+        const cand = d.data().c;
+        if (c.pc.remoteDescription) c.pc.addIceCandidate(cand).catch(() => {});
+        else c.pending.push(cand);
+      }
+    },
+    (e) => console.warn(e)
+  );
+  c.stops.push(stop);
+}
+async function flushCandidates() {
+  const c = call;
+  if (!c) return;
+  for (const cand of c.pending.splice(0)) await c.pc.addIceCandidate(cand).catch(() => {});
+}
+
+function markConnected() {
+  if (!call || call.state === "connected") return;
+  stopTones();
+  call.state = "connected";
+  call.connectedAt = Date.now();
+  clearTimeout(call.dropTimer);
+  clearTimeout(call.ringTimer);
+  call.tick = setInterval(renderCallScreen, 1000);
+  renderCallScreen();
+  // 아이폰은 처음에 소리를 큰 스피커로 내보내는 경우가 있음
+  // → 신호음이 꺼진 뒤, 스피커 켰다 끄기를 한 번 자동으로 해서 수화기로 돌려놓음
+  const c = call;
+  setTimeout(() => {
+    if (call !== c || c.speaker) return;
+    c.speaker = true;
+    c.autoFix = true;
+    applySpeaker();
+    setTimeout(() => {
+      c.autoFix = false;
+      if (call !== c || !c.speaker || c.userSpeaker) return;
+      c.speaker = false;
+      applySpeaker();
+      renderCallScreen();
+    }, 400);
+  }, 1300);
+}
+
+// 스피커: 끄면 귀에 대는 수화기, 켜면 큰 스피커
+// (아이폰 웹은 공식 방법이 없어서: 끄면 <audio>로, 켜면 소리 장치(Web Audio)로 내보냄)
+function applySpeaker() {
+  const c = call;
+  if (!c) return;
+  const a = $("call-audio");
+  if (c.speaker && c.remote) {
+    if (!audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) audioCtx = new Ctx();
+    }
+    if (!audioCtx) return;
+    clearTimeout(audioSleepTimer);
+    audioCtx.resume().catch(() => {});
+    if (!c.spk) {
+      try {
+        c.spk = audioCtx.createMediaStreamSource(c.remote);
+        c.spk.connect(audioCtx.destination);
+      } catch (e) {
+        c.spk = null;
+        return;
+      }
+    }
+    a.muted = true;
+  } else {
+    if (c.spk) {
+      try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ }
+      c.spk = null;
+    }
+    a.muted = false;
+    a.play().catch(() => {});
+    sleepAudioSoon();
+  }
+}
+
+async function getMic() {
+  // 아이폰(iOS 17+): 통화용 소리 설정 (기본은 수화기)
+  try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) { /* 괜찮음 */ }
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    toast("마이크를 허용해야 톡챗을 할 수 있어요");
+    return null;
+  }
+}
+
+/* ---------- 걸기 ---------- */
+// 톡챗 중에는 화면이 저절로 꺼지지 않게 (아이폰 iOS 18.4 이상)
+let wakeLockObj = null;
+async function keepAwake(on) {
+  try {
+    if (on) {
+      if (!("wakeLock" in navigator) || wakeLockObj) return;
+      wakeLockObj = await navigator.wakeLock.request("screen");
+      wakeLockObj.addEventListener("release", () => { wakeLockObj = null; });
+    } else if (wakeLockObj) {
+      const w = wakeLockObj; wakeLockObj = null; await w.release();
+    }
+  } catch (e) { /* 지원 안 하면 그냥 넘어가요 */ }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && call) keepAwake(true); });
+
+async function startCall(partner) {
+  if (!talkSupported()) return toast("이 브라우저는 톡챗을 지원하지 않아요");
+  if (call) return toast("이미 톡챗 중이에요");
+  if (!partner || partner === myPhone) return;
+  if (blocked.has(partner)) return toast("차단한 사람에게는 톡챗을 걸 수 없어요");
+  unlockAudio();
+  keepAwake(true);
+  const stream = await getMic();
+  if (!stream) return;
+  const ref = doc(collection(db, "calls"));
+  const roomId = [myPhone, partner].sort().join("_");
+  call = { id: ref.id, role: "caller", partner, roomId, stream, state: "ringing", stops: [], muted: false, startedAt: Date.now() };
+  const c = call;
+  showCallScreen();
+  playTones("back");
+  try {
+    c.pc = makePeer(await iceServers());
+    stream.getTracks().forEach((t) => c.pc.addTrack(t, stream));
+    const offer = await c.pc.createOffer();
+    await c.pc.setLocalDescription(offer);
+    if (call !== c) return;
+    await setDoc(ref, {
+      caller: myPhone,
+      callee: partner,
+      roomId,
+      state: "ringing",
+      offer: { type: offer.type, sdp: offer.sdp },
+      createdAt: Date.now(),
+    });
+    c.docReady = true;
+    c.outbox.splice(0).forEach((cand) => sendCandidate(c, cand));
+    requestPush(roomId, { members: [myPhone, partner] }, "call");
+    listenCandidates();
+    c.stops.push(
+      onSnapshot(ref, async (snap) => {
+        if (call !== c || !snap.exists()) return;
+        const d = snap.data();
+        if (d.state === "accepted" && d.answer && !c.pc.currentRemoteDescription) {
+          c.state = "connecting";
+          renderCallScreen();
+          stopTones();
+          await c.pc.setRemoteDescription(d.answer).catch((e) => console.warn(e));
+          flushCandidates();
+        } else if (d.state === "declined") finishCall("declined");
+        else if (d.state === "busy") finishCall("busy");
+        else if (d.state === "ended") finishCall(d.reason === "failed" ? "failed" : "ended");
+      })
+    );
+    c.ringTimer = setTimeout(() => {
+      if (call === c && c.state === "ringing") hangUp("missed");
+    }, CALL_RING_MS);
+  } catch (err) {
+    console.error(err);
+    toast("톡챗을 걸지 못했어요");
+    finishCall("failed", true);
+  }
+}
+
+/* ---------- 받기 ---------- */
+function listenIncomingCalls(phone) {
+  const mySession = session;
+  return onSnapshot(
+    query(collection(db, "calls"), where("callee", "==", phone), where("state", "==", "ringing")),
+    (snap) => {
+      if (mySession !== session) return;
+      for (const d of snap.docs) {
+        if (seenCalls.has(d.id)) continue;
+        seenCalls.add(d.id);
+        const data = d.data();
+        const ref = doc(db, "calls", d.id);
+        if (Date.now() - (data.createdAt || 0) > CALL_RING_MS) continue; // 오래된 건 무시
+        if (blocked.has(data.caller)) {
+          updateDoc(ref, { state: "declined" }).catch(() => {});
+          continue;
+        }
+        if (call) {
+          updateDoc(ref, { state: "busy" }).catch(() => {});
+          continue;
+        }
+        showIncoming(d.id, data);
+      }
+    },
+    (e) => console.warn("톡챗 감시 실패", e)
+  );
+}
+
+async function showIncoming(id, data) {
+  await getUser(data.caller);
+  if (call) return;
+  call = { id, role: "callee", partner: data.caller, roomId: data.roomId, offer: data.offer, state: "ringing", stops: [], muted: false, docReady: true };
+  const c = call;
+  showCallScreen();
+  playTones("ring");
+  if (navigator.vibrate) navigator.vibrate([400, 200, 400]);
+  // 거는 사람이 끊거나 시간이 지나면 화면 닫기
+  c.stops.push(
+    onSnapshot(doc(db, "calls", id), (snap) => {
+      if (call !== c || !snap.exists()) return;
+      const d = snap.data();
+      if (d.state === "ended") finishCall(d.reason === "failed" ? "failed" : "ended");
+    })
+  );
+  c.ringTimer = setTimeout(() => {
+    if (call === c && c.state === "ringing") finishCall("missed");
+  }, Math.max(1000, CALL_RING_MS - (Date.now() - (data.createdAt || Date.now()))));
+}
+
+async function acceptCall() {
+  const c = call;
+  if (!c || c.role !== "callee" || c.state !== "ringing") return;
+  stopTones();
+  keepAwake(true);
+  c.state = "connecting";
+  renderCallScreen();
+  const stream = await getMic();
+  if (call !== c) return stream && stream.getTracks().forEach((t) => t.stop());
+  if (!stream) return declineCall();
+  c.stream = stream;
+  try {
+    c.pc = makePeer(await iceServers());
+    stream.getTracks().forEach((t) => c.pc.addTrack(t, stream));
+    await c.pc.setRemoteDescription(c.offer);
+    const answer = await c.pc.createAnswer();
+    await c.pc.setLocalDescription(answer);
+    listenCandidates();
+    await flushCandidates();
+    await updateDoc(doc(db, "calls", c.id), { state: "accepted", answer: { type: answer.type, sdp: answer.sdp }, acceptedAt: Date.now() });
+    $("call-audio").play().catch(() => {});
+    clearTimeout(c.ringTimer);
+    c.ringTimer = setTimeout(() => {
+      if (call === c && c.state !== "connected") hangUp("failed");
+    }, 20000);
+  } catch (err) {
+    console.error(err);
+    toast("톡챗을 연결하지 못했어요");
+    hangUp("failed");
+  }
+}
+
+async function declineCall() {
+  const c = call;
+  if (!c) return;
+  updateDoc(doc(db, "calls", c.id), { state: "declined", endedAt: Date.now() }).catch(() => {});
+  finishCall("declined", true);
+}
+
+/* ---------- 끊기 ---------- */
+async function hangUp(reason = "ended") {
+  const c = call;
+  if (!c) return;
+  let why = reason;
+  if (c.role === "caller" && c.state === "ringing" && reason === "ended") why = "canceled";
+  updateDoc(doc(db, "calls", c.id), { state: "ended", reason: why, endedAt: Date.now() }).catch(() => {});
+  finishCall(why, true);
+}
+
+function finishCall(reason, byMe = false) {
+  const c = call;
+  if (!c) return;
+  call = null;
+  keepAwake(false);
+  stopTones();
+  clearTimeout(c.ringTimer);
+  clearTimeout(c.dropTimer);
+  clearInterval(c.tick);
+  c.stops.forEach((s) => s());
+  try { c.pc && c.pc.close(); } catch (e) { /* 괜찮음 */ }
+  if (c.stream) c.stream.getTracks().forEach((t) => t.stop());
+  const a = $("call-audio");
+  if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } }
+  a.srcObject = null;
+  a.muted = false;
+  try { if (navigator.audioSession) navigator.audioSession.type = "auto"; } catch (e) { /* 괜찮음 */ }
+  const talked = c.connectedAt ? Date.now() - c.connectedAt : 0;
+
+  const msg = {
+    ended: talked ? `톡챗 ${formatDuration(talked)}` : "톡챗이 끊겼어요",
+    canceled: "취소된 톡챗",
+    missed: "부재중 톡챗",
+    declined: "부재중 톡챗",
+    busy: "상대가 통화 중이었어요",
+    failed: talked ? `톡챗 ${formatDuration(talked)}` : "톡챗 연결에 실패했어요",
+  }[reason] || "톡챗이 끊겼어요";
+
+  $("call-status").textContent = c.role === "callee" && reason === "missed" ? "부재중 톡챗" : msg;
+  $("call-screen").classList.remove("ringing");
+  ["call-accept", "call-decline", "call-hang", "call-mute", "call-speaker"].forEach((id) => $(id).classList.add("hidden"));
+  setTimeout(() => { if (!call) $("call-screen").classList.add("hidden"); }, 1200);
+
+  // 통화 기록은 건 사람이 채팅방에 남김
+  if (c.role === "caller") logCall(c, "📞 " + msg);
+}
+
+async function logCall(c, text) {
+  try {
+    let room = (currentRoom && currentRoom.id === c.roomId && currentRoom.loaded && currentRoom) || allRooms.find((r) => r.id === c.roomId);
+    if (!room) {
+      const snap = await getDoc(doc(db, "rooms", c.roomId));
+      if (!snap.exists()) return;
+      room = { id: c.roomId, ...snap.data() };
+    }
+    await sendItems([{ type: "call", text }], text, null, room);
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+$("call-btn").addEventListener("click", () => {
+  if (currentRoom && currentRoom.loaded && !isGroup(currentRoom)) startCall(dmPartner(currentRoom));
+});
+$("call-accept").addEventListener("click", acceptCall);
+$("call-decline").addEventListener("click", declineCall);
+$("call-hang").addEventListener("click", () => hangUp("ended"));
+$("call-speaker").addEventListener("click", () => {
+  if (!call) return;
+  call.userSpeaker = true;
+  call.speaker = !call.speaker;
+  applySpeaker();
+  renderCallScreen();
+});
+$("call-mute").addEventListener("click", () => {
+  if (!call || !call.stream) return;
+  call.muted = !call.muted;
+  call.stream.getAudioTracks().forEach((t) => (t.enabled = !call.muted));
+  renderCallScreen();
+});
+window.addEventListener("pagehide", () => {
+  if (call) hangUp(call.state === "connected" ? "ended" : "ended");
+});
+
+/* ================= 배터리 아끼기: 앱이 안 보일 때 ================= */
+let sleepTimer = null;
+let sleeping = false;
+let rtdbOff = false;
+document.addEventListener("visibilitychange", () => {
+  clearTimeout(sleepTimer);
+  if (document.hidden) {
+    // 앱을 내리거나 화면을 잠그면 바로 "안 보는 중"으로 (접속 연결을 바로 끊어서 확실하게)
+    // → 아이폰이 앱을 멈춰도 "보는 중"으로 남아서 알림이 안 오는 일이 없게
+    if (!call) {
+      rtdbOff = true;
+      myConnRef = null;
+      try { goOffline(rtdb); } catch (e) { /* 괜찮음 */ }
+    }
+    sleepTimer = setTimeout(() => {
+      if (!document.hidden || call) return;
+      sleeping = true;
+      // 앱 꺼져도 오는 알림을 켰으면 채팅 실시간 연결도 잠깐 끊음 (알림은 서버가 보내 줌)
+      if (pushOn() && PUSH_URL) disableNetwork(db).catch(() => {});
+    }, 30000);
+  } else {
+    if (rtdbOff) {
+      rtdbOff = false;
+      try { goOnline(rtdb); } catch (e) { /* 괜찮음 */ }
+    }
+    if (sleeping) {
+      sleeping = false;
+      enableNetwork(db).catch(() => {});
+    }
+  }
+});
+
+/* ================= 키보드가 올라와도 위쪽(상단바)이 보이게 ================= */
+// 아이폰은 키보드가 올라오면 화면 전체를 위로 밀어 올려서 상단바가 가려짐
+// → 앱 높이를 "키보드 빼고 보이는 높이"로 맞추고, 밀려 올라간 화면은 제자리로
+(function fitToKeyboard() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const appEl = $("app");
+  let frame = 0;
+  const fit = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (vv.scale > 1.05) {
+        appEl.style.height = ""; // 손가락으로 확대 중이면 건드리지 않음
+        return;
+      }
+      const box = $("msg-list");
+      const stick = box && box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      appEl.style.height = Math.round(vv.height) + "px";
+      if (window.scrollY || document.documentElement.scrollTop || document.body.scrollTop) {
+        window.scrollTo(0, 0);
+        document.body.scrollTop = 0;
+      }
+      if (stick && box) box.scrollTop = box.scrollHeight; // 맨 아래 보고 있었으면 계속 맨 아래
+    });
+  };
+  vv.addEventListener("resize", fit);
+  vv.addEventListener("scroll", fit);
+  window.addEventListener("scroll", () => {
+    if (window.scrollY) fit();
+  });
+  fit();
+})();
+
+/* ================= 홈 화면에 앱 추가 (PWA) ================= */
+const canUseSW = "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1");
+if (canUseSW) {
+  navigator.serviceWorker.register("sw.js").catch((e) => console.warn("서비스 워커 등록 실패", e));
+  // 알림을 눌렀을 때 서비스 워커가 보내는 "이 방 열어줘"
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "open-room" && e.data.roomId && myPhone) {
+      closeAllModals();
+      openRoom(e.data.roomId);
+    }
+  });
+}
+
+// 알림을 눌러서 새로 열린 경우: ?room=방번호
+let pendingOpenRoom = new URLSearchParams(location.search).get("room");
+
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPrompt = e; // 안드로이드/컴퓨터 크롬: 버튼으로 바로 설치 가능
+});
+const isStandalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+if (isStandalone) $("install-row").classList.add("hidden");
+
+$("install-row").addEventListener("click", async () => {
+  if (installPrompt) {
+    installPrompt.prompt();
+    const { outcome } = await installPrompt.userChoice;
+    installPrompt = null;
+    if (outcome === "accepted") {
+      toast("홈 화면에 추가했어요");
+      $("install-row").classList.add("hidden");
+    }
+    return;
+  }
+  openModal("install-modal");
+});
+window.addEventListener("appinstalled", () => $("install-row").classList.add("hidden"));
+
+/* ================= 로그아웃 ================= */
+// 화면과 실시간 감시를 전부 정리 (로그아웃 때)
+function cleanupSession() {
+  if (call) hangUp().catch(() => {});
+  closeAllModals();
+  closeRoom();
+  stopListeners.forEach((stop) => stop());
+  stopListeners = [];
+  rooms = [];
+  userCache.clear();
+  userInfo.clear();
+  renderRooms();
+  myPhone = null;
+  me = null;
+  friends = [];
+  friendSet = new Set();
+  loginPhone = "";
+  blocked = new Map();
+  allRooms = [];
+  roomsLoaded = false;
+  bdayChecked = false;
+  seenUnread.clear();
+  $("notice").classList.add("hidden");
+  updateTitle(0);
+  stopPresence();
+  stopUserWatch();
+  aliases = new Map();
+  setReply(null);
+  failedSends.clear();
+  $("offline-pill").classList.add("hidden");
+  blockRanges = new Map();
+  olderMessages = [];
+  liveMessages = [];
+  session++;
+}
+
+$("logout-btn").addEventListener("click", async () => {
+  await flushLikes().catch(() => {});
+  try { localStorage.removeItem("onchat-lock"); updateLockRows(); } catch (e) { /* 괜찮음 */ }
+  try { if ("clearAppBadge" in navigator) navigator.clearAppBadge(); } catch (e) { /* 괜찮음 */ }
+  lastBadge = -1;
+  if (!confirm("로그아웃할까요?")) return;
+  // 이 기기로 내 알림이 계속 오지 않게
+  if (pushOn()) {
+    await unsubscribePush().catch(() => {});
+    writePref("onchat-push", false);
+  }
+  cleanupSession();
+  showWelcome();
+  await signOut(auth);
+});
