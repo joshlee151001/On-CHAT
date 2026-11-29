@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261129f";
+import { EMOTICONS } from "./emoticons.js?b=20261129h";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -332,10 +332,16 @@ function showLock() {
   $("lock-pw-form").classList.add("hidden");
   $("lock-pw-btn").classList.remove("hidden");
   $("lock-msg").textContent = "";
+  setPresence();   // 잠겨 있는 동안엔 알림을 받아야 함
 }
 function hideLock() {
   $("lock-screen").classList.add("hidden");
   $("lock-pw").value = "";
+  setPresence();
+}
+// 접속 정보 쓰는 함수가 아래쪽에 있어서, 아직 없을 때는 조용히 넘어감
+function setPresence() {
+  try { if (typeof setPresenceValue === "function") setPresenceValue(); } catch (e) { /* 괜찮음 */ }
 }
 async function tryFaceUnlock() {
   const info = lockInfo();
@@ -4371,7 +4377,7 @@ async function pushApi(path, body) {
 }
 
 // 이 기기를 알림 받는 기기로 등록 (askPermission: 버튼 눌렀을 때만 허락 창)
-async function subscribePush(askPermission) {
+async function subscribePush(askPermission, force) {
   if (!PUSH_URL || !pushSupported()) return false;
   if (Notification.permission !== "granted") {
     if (!askPermission) return false;
@@ -4394,7 +4400,9 @@ async function subscribePush(askPermission) {
   const mark = "onchat-push-sync:" + myPhone;
   let last = null;
   try { last = JSON.parse(localStorage.getItem(mark) || "null"); } catch (e) { last = null; }
-  if (!askPermission && last && last.ep === sub.endpoint && Date.now() - last.at < 3 * 86400000) return true;
+  // force 면 무조건 다시 등록 (알림 테스트 버튼)
+  // 아니면 하루에 한 번만 (알림 서버의 무료 저장 횟수를 아끼려고)
+  if (!force && !askPermission && last && last.ep === sub.endpoint && Date.now() - last.at < 86400000) return true;
   const res = await pushApi("/subscribe", { subscription: sub.toJSON() });
   const ok = !!(res && res.ok);
   if (ok) try { localStorage.setItem(mark, JSON.stringify({ ep: sub.endpoint, at: Date.now() })); } catch (e) { /* 괜찮음 */ }
@@ -4407,10 +4415,20 @@ $("push-test-row").addEventListener("click", async () => {
       toast("알림 허용이 꺼져 있어요. 폰 설정 → 알림 → OnChat에서 허용해 주세요");
       return;
     }
+    const row = $("push-test-row");
+    row.disabled = true;
+    // 이 폰을 알림 받는 기기로 다시 등록 (주소가 바뀌었거나 서버에서 지워졌을 수 있어요)
+    let ok = false;
+    try { ok = await subscribePush(false, true); } catch (e) { console.warn(e); }
+    pushBroken = !ok;
+    renderPushSettings();
+    row.disabled = false;
     const reg = await navigator.serviceWorker.ready;
-    await reg.showNotification("OnChat 알림 테스트", { body: "이게 보이면 이 폰은 알림을 받을 수 있어요 👍", tag: "onchat-test-" + Date.now(), icon: "icon-192.png" });
-    toast("알림을 보냈어요. 위에서 내려와야 해요");
-    checkPushHealth();
+    await reg.showNotification("OnChat 알림 테스트", {
+      body: ok ? "알림 기기 등록을 새로 했어요 👍 앱을 완전히 끄고 메시지를 받아 보세요" : "⚠️ 알림 서버에 등록하지 못했어요",
+      tag: "onchat-test-" + Date.now(), icon: "icon-192.png", silent: false,
+    });
+    toast(ok ? "기기를 다시 등록했어요" : "알림 서버에 등록하지 못했어요");
   } catch (err) {
     console.warn(err);
     toast("알림을 띄우지 못했어요");
@@ -7075,8 +7093,14 @@ const WATCH_FRESH = 75000; // "보는 중" 표시가 이 시간 안에 새로 �
 // 값: 보는 중이면 서버 시간(30초마다 새로 찍음), 내렸으면 0
 // 예전엔 1로 저장했는데, 아이폰은 앱을 내리면 바로 재워서 0으로 못 바꾸고 1이 남음
 // → 서버가 "보고 있네" 하고 알림을 안 보내던 문제가 있었음
+function lockShown() {
+  const el = document.getElementById("lock-screen");
+  return !!el && !el.classList.contains("hidden");
+}
 function presenceValue() {
-  return document.visibilityState === "visible" ? rtdbNow() : 0;
+  // Face ID 잠금 화면이 떠 있으면 메시지를 못 읽으니까 "안 보는 중"으로 침
+  // (안 그러면 서버가 "보고 있네" 하고 알림을 안 보냄)
+  return document.visibilityState === "visible" && !lockShown() ? rtdbNow() : 0;
 }
 function setPresenceValue() {
   // 연결을 끊었다가 다시 켜는 중이면 새 접속 정보가 따로 만들어짐 (예전 것에 쓰면 안 지워진 채 남음)
