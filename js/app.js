@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261129e";
+import { EMOTICONS } from "./emoticons.js?b=20261129f";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1416,8 +1416,11 @@ let coinGiftTo = null;
 function openCoinGift(user) {
   if (!myPhone || !user || !user.phone || user.phone === myPhone) return;
   coinGiftTo = user;
-  $("coin-gift-who").textContent = `${user.nickname}님에게 보내요 · 내 코인 🪙 ${myCoins.n || 0} (보낸 만큼 내 코인이 줄어요)`;
-  $("coin-amount").value = String(Math.max(1, Math.min(5, myCoins.n || 1)));
+  $("coin-gift-who").textContent = creatorMode
+    ? `${user.nickname}님에게 줘요 · 제작자는 무한대로 줄 수 있고 내 코인은 안 줄어요`
+    : `${user.nickname}님에게 보내요 · 내 코인 🪙 ${myCoins.n || 0} (보낸 만큼 내 코인이 줄어요)`;
+  $("coin-amount").max = creatorMode ? "1000000" : "50";
+  $("coin-amount").value = creatorMode ? "100" : String(Math.max(1, Math.min(5, myCoins.n || 1)));
   $("coin-gift-msg").textContent = "";
   openModal("coin-gift-modal");
 }
@@ -1426,7 +1429,14 @@ $("coin-gift-form").addEventListener("submit", async (e) => {
   const msg = $("coin-gift-msg");
   const amt = Math.floor(Number($("coin-amount").value) || 0);
   if (!coinGiftTo) return;
-  if (amt < 1 || amt > 50) return void (msg.textContent = "한 번에 1~50코인만 보낼 수 있어요.");
+  if (amt < 1) return void (msg.textContent = "1코인부터 보낼 수 있어요.");
+  if (creatorMode) {
+    msg.textContent = "주는 중...";
+    await giveCoins(coinGiftTo, amt, null);
+    closeModal("coin-gift-modal");
+    return;
+  }
+  if (amt > 50) return void (msg.textContent = "한 번에 1~50코인만 보낼 수 있어요.");
   if ((myCoins.n || 0) < amt) return void (msg.textContent = `내 코인이 ${amt - (myCoins.n || 0)}개 부족해요.`);
   msg.textContent = "보내는 중...";
   try {
@@ -1442,6 +1452,72 @@ $("coin-gift-form").addEventListener("submit", async (e) => {
   } catch (err) {
     console.warn(err);
     msg.textContent = "보내지 못했어요. 코인이 모자라거나 Firestore 규칙을 확인해 주세요.";
+  }
+});
+
+
+/* 제작자: 온코인 무한대로 주기 (내 코인은 안 깎임) */
+async function giveCoins(u, amt, row) {
+  if (!creatorMode) return;
+  try {
+    const at = Date.now();
+    const batch = writeBatch(db);
+    const ref = coinRef(u.phone);
+    if (!(await getDoc(ref)).exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    batch.set(ref, { n: increment(amt), got: { from: myPhone, amt, at: serverTimestamp() } }, { merge: true });
+    const text = amt >= 0
+      ? `🪙 온챗에서 ${u.nickname}님에게 온코인 ${amt}개를 드렸어요! 설정 → 이모티콘 상점에서 확인해 보세요.`
+      : `🪙 ${u.nickname}님의 온코인 ${-amt}개를 거두어 갔어요.`;
+    batch.set(doc(collection(db, "support", u.phone, "messages")), { from: OC_ID, text, at });
+    batch.set(doc(db, "support", u.phone), {
+      phone: u.phone, nickname: String(u.nickname || "").slice(0, 12),
+      lastText: text.slice(0, 100), lastAt: at, lastFrom: OC_ID, userUnread: increment(1),
+    }, { merge: true });
+    await batch.commit();
+    toast(`🪙 ${u.nickname}님에게 ${amt}코인 ${amt >= 0 ? "줬어요" : "뺐어요"}`);
+    if (row) row.querySelector(".coin-give-btn").textContent = "줬어요 ✓";
+  } catch (err) {
+    console.warn(err);
+    toast("주지 못했어요 (Firestore 규칙 확인)");
+  }
+}
+$("coin-give-row").addEventListener("click", () => {
+  if (!creatorMode) return;
+  $("coin-give-nick").value = "";
+  $("coin-give-results").replaceChildren();
+  openModal("coin-give-modal");
+  setTimeout(() => $("coin-give-nick").focus(), 80);
+});
+$("coin-give-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nick = $("coin-give-nick").value.trim();
+  const box = $("coin-give-results");
+  if (!nick) return $("coin-give-nick").focus();
+  box.replaceChildren(el("p", "oc-help", "찾는 중..."));
+  try {
+    const snap = await getDocs(query(collection(db, "users"), where("nickname", "==", nick), limit(20)));
+    const found = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter((u) => u.uid);
+    if (!found.length) {
+      box.replaceChildren(el("p", "oc-help", `'${nick}' 닉네임을 쓰는 사람이 없어요. (띄어쓰기까지 똑같이)`));
+      return;
+    }
+    box.replaceChildren(...found.map((u) => {
+      const row = el("div", "pick-row");
+      const name = el("div", "name");
+      name.append(u.nickname, el("div", "note", formatPhone(u.phone)));
+      const b = el("button", "btn sm coin-give-btn", "🪙 주기");
+      b.type = "button";
+      b.addEventListener("click", () => {
+        const amt = Math.floor(Number($("coin-give-amount").value) || 0);
+        if (!amt) return toast("줄 코인을 넣어 주세요");
+        giveCoins(u, amt, row);
+      });
+      row.append(makeAvatar(u), name, b);
+      return row;
+    }));
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "찾지 못했어요. Firestore 규칙을 확인해 주세요."));
   }
 });
 
@@ -4712,8 +4788,8 @@ function openProfile(user, isMe) {
     actions.append(pb);
   }
 
-  if (!isMe && !user.official && user.phone && friendSet.has(user.phone)) {
-    const gb = el("button", "btn ghost", "🪙 코인 선물");
+  if (!isMe && !user.official && user.phone && (friendSet.has(user.phone) || creatorMode)) {
+    const gb = el("button", "btn ghost", creatorMode ? "🪙 코인 주기" : "🪙 코인 선물");
     gb.addEventListener("click", () => { closeModal("profile-modal"); openCoinGift(user); });
     actions.append(gb);
   }

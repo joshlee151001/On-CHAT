@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261129e">
+  <link rel="stylesheet" href="css/style.css?b=20261129f">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -220,7 +220,10 @@
             <span>👥 가입자 목록<small class="setting-sub">누가 온챗에 가입했는지 봐요</small></span> <span class="setting-value">›</span>
           </button>
           <button id="gift-row" class="setting-row">
-            <span>🎁 이모티콘 선물하기<small class="setting-sub">⚾ 볼리 (야구) 이모티콘을 한 명씩 선물해요</small></span> <span class="setting-value">›</span>
+            <span>🎁 이모티콘 선물하기<small class="setting-sub">이모티콘 묶음을 한 명씩 선물해요</small></span> <span class="setting-value">›</span>
+          </button>
+          <button id="coin-give-row" class="setting-row">
+            <span>🪙 온코인 주기<small class="setting-sub">제작자는 무한대로 줄 수 있어요 (내 코인 안 깎임)</small></span> <span class="setting-value">›</span>
           </button>
           <button id="oc-edit-row" class="setting-row">
             <span>온챗 공식 프로필 편집<small class="setting-sub">010-onchat 이름 · 사진 · 배경</small></span> <span class="setting-value">›</span>
@@ -669,6 +672,27 @@
       </div>
     </div>
 
+    <!-- ========== 온코인 주기 (제작자) ========== -->
+    <div id="coin-give-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>🪙 온코인 주기</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="oc-help">제작자는 코인을 무한대로 줄 수 있어요. 내 코인은 줄지 않아요. 마이너스를 넣으면 뺄 수도 있어요.</p>
+        <form id="coin-give-form" class="form">
+          <label class="field-label" for="coin-give-amount">줄 코인</label>
+          <input id="coin-give-amount" class="input" type="number" value="100" inputmode="numeric" required>
+          <label class="field-label" for="coin-give-nick">받는 사람 닉네임</label>
+          <div class="oc-find">
+            <input id="coin-give-nick" class="input" type="text" maxlength="12" placeholder="프로필 닉네임 입력" autocomplete="off">
+            <button class="btn sm" type="submit">찾기</button>
+          </div>
+          <div id="coin-give-results" class="pick-list"></div>
+        </form>
+      </div>
+    </div>
+
     <!-- ========== 게시물 쓰기 ========== -->
     <div id="post-modal" class="overlay hidden">
       <div class="sheet scroll">
@@ -1005,6 +1029,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261129e"></script>
+  <script type="module" src="js/app.js?b=20261129f"></script>
 </body>
 </html>
