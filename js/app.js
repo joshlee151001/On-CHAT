@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261128a";
+import { EMOTICONS } from "./emoticons.js?b=20261129a";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -7026,16 +7026,20 @@ document.addEventListener("visibilitychange", () => {
 /* ================= 키보드가 올라와도 위쪽(상단바)이 보이게 ================= */
 // 아이폰은 키보드가 올라오면 화면 전체를 위로 밀어 올려서 상단바가 가려짐
 // → 앱 높이를 "키보드 빼고 보이는 높이"로 맞추고, 밀려 올라간 화면은 제자리로
+// 2026-11-29: 키보드가 있을 때 화면을 계속 아래로 끌면 앱 밑의 빈 공간이 보이며 화면이 깨지던 문제
+//   → ① 앱이 "보이는 영역"을 따라가게(translateY) ② 키보드가 있을 때 스크롤 안 되는 곳을 끌면 화면이 안 움직이게
 (function fitToKeyboard() {
   const vv = window.visualViewport;
   if (!vv) return;
   const appEl = $("app");
   let frame = 0;
+  const keyboardOpen = () => vv.scale <= 1.05 && window.innerHeight - vv.height > 120;
   const fit = () => {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
       if (vv.scale > 1.05) {
         appEl.style.height = ""; // 손가락으로 확대 중이면 건드리지 않음
+        appEl.style.transform = "";
         return;
       }
       const box = $("msg-list");
@@ -7045,6 +7049,9 @@ document.addEventListener("visibilitychange", () => {
         window.scrollTo(0, 0);
         document.body.scrollTop = 0;
       }
+      // 보이는 영역이 아래로 밀려 있으면 앱도 같이 내려서 빈 공간이 안 보이게
+      const off = Math.max(0, Math.round(vv.offsetTop));
+      appEl.style.transform = off ? `translateY(${off}px)` : "";
       if (stick && box) box.scrollTop = box.scrollHeight; // 맨 아래 보고 있었으면 계속 맨 아래
     });
   };
@@ -7054,6 +7061,32 @@ document.addEventListener("visibilitychange", () => {
     if (window.scrollY) fit();
   });
   fit();
+
+  // 키보드가 있을 때: 스크롤할 게 없는 곳(상단바, 입력창 주변 등)을 위아래로 끌면 화면 전체가 끌려가던 것 막기
+  let sx = 0, sy = 0;
+  document.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    if (t) { sx = t.clientX; sy = t.clientY; }
+  }, { passive: true });
+  const scrollableY = (el, dy) => {
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (n.scrollHeight <= n.clientHeight + 1) continue;
+      const oy = getComputedStyle(n).overflowY;
+      if (oy !== "auto" && oy !== "scroll") continue;
+      // 위로 더 갈 수 있거나(손가락을 아래로) 아래로 더 갈 수 있으면(손가락을 위로) 그 칸이 스크롤하게 둠
+      if (dy > 0 && n.scrollTop > 0) return true;
+      if (dy < 0 && n.scrollTop + n.clientHeight < n.scrollHeight - 1) return true;
+      return false; // 끝까지 간 스크롤 칸 → 더 끌면 화면 전체가 끌려가니까 막기
+    }
+    return false;
+  };
+  document.addEventListener("touchmove", (e) => {
+    if (!keyboardOpen() || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dy) <= Math.abs(dx)) return; // 옆으로 미는 동작(답장 스와이프, 뒤로가기)은 그대로
+    if (!scrollableY(e.target, dy)) e.preventDefault();
+  }, { passive: false });
 })();
 
 /* ================= 홈 화면에 앱 추가 (PWA) ================= */
