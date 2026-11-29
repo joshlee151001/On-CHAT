@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261129a";
+import { EMOTICONS } from "./emoticons.js?b=20261129b";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -810,6 +810,7 @@ function startOfficial(phone) {
     if (ocStopInbox) ocStopInbox();
     if (reportsStop) { reportsStop(); reportsStop = null; reports = []; }
     flushStats();
+    feedPosts = []; feedAt = 0; viewPost = null;
     ocStopInbox = null;
     closeOc();
     creatorMode = false;
@@ -2532,6 +2533,448 @@ $("chat-text").addEventListener("focus", () => {
   if (phoneKeyboard() && !$("emo-panel").classList.contains("hidden")) toggleEmoPanel(false);
 });
 
+
+/* ================= 게시물 (프로필 소식) =================
+   저장 위치: users/{번호}/posts/{글id}
+     { at, text, imgs[], vis, aud[], kind, reacts{번호:종류}, cc, nick }
+   공개 범위(vis): all 전체 · friends 친구만 · me 나만
+     aud = 볼 수 있는 사람 목록. 전체면 ['all'], 친구만이면 친구 번호들, 나만이면 []
+     → 규칙과 검색이 똑같아서(aud에 내가 있으면 읽기 가능) 색인 추가 없이 동작함
+   댓글: users/{번호}/posts/{글id}/comments/{댓글id}
+================================================================= */
+const POST_IMG_MAX = 4;
+const POST_KIND = { profile: "🖼️ 프로필 변경" };
+const VIS_TAG = { all: "🌍 전체 공개", friends: "👥 친구만", me: "🔒 나만 보기" };
+const FEED_FRESH = 90000; // 소식 탭: 90초 안에 불러온 건 다시 안 불러옴
+
+// 새 글이 위로 오도록 만든 글 id (큰 수에서 빼서 글자순 정렬 = 최신순)
+function newPostId(at) {
+  return "p" + String(10000000000000 - at).padStart(14, "0") + "_" + Math.random().toString(36).slice(2, 8);
+}
+function postRef(owner, id) { return doc(db, "users", owner, "posts", id); }
+function postAud(vis) {
+  if (vis === "all") return ["all"];
+  if (vis === "friends") return friends.map((f) => f.phone).slice(0, 300);
+  return [];
+}
+// 아는 사람이면 내가 저장한 이름, 모르는 사람이면 글에 적힌 닉네임
+function postName(phone, nick) {
+  if (phone === myPhone || userInfo.has(phone)) return nameOf(phone);
+  return nick || formatPhone(phone);
+}
+function postUser(phone, nick) {
+  return userInfo.has(phone) || phone === myPhone ? userOf(phone) : { phone, nickname: nick || formatPhone(phone), photo: "" };
+}
+function timeAgo(ms) {
+  const d = Date.now() - ms;
+  if (d < 60000) return "방금 전";
+  if (d < 3600000) return Math.floor(d / 60000) + "분 전";
+  if (d < 86400000) return Math.floor(d / 3600000) + "시간 전";
+  if (d < 172800000) return "어제";
+  if (d < 604800000) return Math.floor(d / 86400000) + "일 전";
+  return new Date(ms).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
+}
+
+async function createPost({ text = "", imgs = [], vis = "friends", kind = "post" }) {
+  if (!myPhone) return null;
+  if (banActive(myBan)) { toast("정지된 계정은 게시물을 올릴 수 없어요"); return null; }
+  const at = Date.now();
+  const data = {
+    at, text: String(text).slice(0, 1000), imgs: imgs.slice(0, POST_IMG_MAX),
+    vis, aud: postAud(vis), kind, reacts: {}, cc: 0,
+    nick: String((me && me.nickname) || "").slice(0, 12),
+  };
+  const id = newPostId(at);
+  await setDoc(postRef(myPhone, id), data);
+  return { id, owner: myPhone, ...data };
+}
+
+// 한 사람의 게시물 가져오기 (내 것이면 전부, 남의 것이면 내가 볼 수 있는 것만)
+async function fetchPosts(owner, n) {
+  try {
+    const col = collection(db, "users", owner, "posts");
+    const q = owner === myPhone ? query(col, limit(n)) : query(col, where("aud", "array-contains-any", ["all", myPhone]), limit(n));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, owner, ...d.data() }));
+  } catch (err) {
+    console.warn("posts", owner, err);
+    return [];
+  }
+}
+
+/* ---------- 게시물 카드 그리기 ---------- */
+function postImages(p) {
+  const imgs = (Array.isArray(p.imgs) ? p.imgs : []).map(safeImage).filter(Boolean).slice(0, POST_IMG_MAX);
+  if (!imgs.length) return null;
+  const box = el("div", "post-imgs n" + imgs.length);
+  for (const src of imgs) {
+    const im = el("img");
+    im.src = src;
+    im.alt = "사진";
+    im.loading = "lazy";
+    im.addEventListener("click", (e) => { e.stopPropagation(); openViewer(src); });
+    box.append(im);
+  }
+  return box;
+}
+
+function postReactRow(p) {
+  const r = p.reacts || {};
+  const counts = {};
+  for (const [who, k] of Object.entries(r)) if (k && MSG_REACT_EMOJI[k]) (counts[k] = counts[k] || []).push(who);
+  const kinds = MSG_REACTS.filter(([k]) => counts[k]);
+  if (!kinds.length) return null;
+  const row = el("div", "post-reacts");
+  for (const [k, e] of kinds) {
+    const b = el("button", counts[k].includes(myPhone) ? "on" : "", `${e} ${counts[k].length}`);
+    b.type = "button";
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); showPostReactors(p); });
+    row.append(b);
+  }
+  return row;
+}
+function showPostReactors(p) {
+  const list = Object.entries(p.reacts || {}).filter(([, k]) => k && MSG_REACT_EMOJI[k]);
+  $("likes-title").textContent = `공감한 사람 ${list.length}`;
+  $("likes-list").replaceChildren(...list.map(([who, k]) => {
+    const row = el("div", "pick-row");
+    row.append(makeAvatar(userOf(who)), el("div", "name", nameOf(who) + (who === myPhone ? " (나)" : "")), el("span", "likes-total", MSG_REACT_EMOJI[k]));
+    return row;
+  }));
+  openModal("likes-modal");
+}
+
+async function togglePostReact(p, kind, rerender) {
+  const cur = (p.reacts || {})[myPhone];
+  const next = cur === kind ? "" : kind;
+  const before = { ...(p.reacts || {}) };
+  p.reacts = { ...before };
+  if (next) p.reacts[myPhone] = next; else delete p.reacts[myPhone];
+  rerender();
+  try {
+    await updateDoc(postRef(p.owner, p.id), { [`reacts.${myPhone}`]: next });
+    if (navigator.vibrate) try { navigator.vibrate(10); } catch (e) { /* 괜찮음 */ }
+  } catch (err) {
+    console.warn(err);
+    p.reacts = before;
+    rerender();
+    toast("공감하지 못했어요");
+  }
+}
+
+function renderPostCard(p, onChange) {
+  const card = el("div", "post-card");
+  const redraw = () => {
+    const fresh = renderPostCard(p, onChange);
+    if (card.parentNode) card.replaceWith(fresh);
+  };
+  const u = postUser(p.owner, p.nick);
+  const top = el("div", "post-top");
+  const av = makeAvatar(u);
+  av.addEventListener("click", () => openProfile(u, p.owner === myPhone));
+  const who = el("div", "who");
+  const nm = el("div", "nm", postName(p.owner, p.nick));
+  nm.addEventListener("click", () => openProfile(u, p.owner === myPhone));
+  const when = el("div", "when");
+  when.append(timeAgo(p.at));
+  if (p.owner === myPhone) when.append(" · " + (VIS_TAG[p.vis] || ""));
+  who.append(nm, when);
+  top.append(av, who);
+  if (p.owner === myPhone || creatorMode) {
+    const more = el("button", "post-more", "⋯");
+    more.type = "button";
+    more.setAttribute("aria-label", "게시물 메뉴");
+    more.addEventListener("click", (e) => { e.stopPropagation(); postMenu(p, onChange); });
+    top.append(more);
+  }
+  card.append(top);
+  if (POST_KIND[p.kind]) card.append(el("div", "post-kind", POST_KIND[p.kind]));
+  if (p.text) card.append(el("div", "post-body", p.text));
+  const imgs = postImages(p);
+  if (imgs) card.append(imgs);
+  const rr = postReactRow(p);
+  if (rr) card.append(rr);
+
+  const foot = el("div", "post-foot");
+  const mine = (p.reacts || {})[myPhone];
+  const like = el("button", mine ? "on" : "", `${mine ? MSG_REACT_EMOJI[mine] : "🤍"} 공감`);
+  like.type = "button";
+  like.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (mine) return togglePostReact(p, mine, redraw);
+    pickPostReact(p, redraw);
+  });
+  const cmt = el("button", "", `💬 댓글${p.cc ? " " + p.cc : ""}`);
+  cmt.type = "button";
+  cmt.addEventListener("click", (e) => { e.stopPropagation(); openPostView(p, onChange); });
+  foot.append(like, cmt, el("div", "spacer"));
+  card.append(foot);
+  return card;
+}
+
+// 공감 종류 고르기 (메시지 공감과 같은 6가지)
+function pickPostReact(p, redraw) {
+  $("likes-title").textContent = "공감 고르기";
+  $("likes-list").replaceChildren(...MSG_REACTS.map(([k, e]) => {
+    const row = el("div", "pick-row");
+    row.style.cursor = "pointer";
+    row.append(el("span", "likes-e", e), el("div", "name", { heart: "좋아요", like: "최고", haha: "웃겨요", wow: "놀라워요", sad: "슬퍼요", fire: "멋져요" }[k] || e));
+    row.addEventListener("click", () => { closeModal("likes-modal"); togglePostReact(p, k, redraw); });
+    return row;
+  }));
+  openModal("likes-modal");
+}
+
+function postMenu(p, onChange) {
+  const mineOwner = p.owner === myPhone;
+  $("likes-title").textContent = "게시물";
+  const rows = [];
+  if (mineOwner) {
+    for (const [v, label] of Object.entries(VIS_TAG)) {
+      const row = el("div", "pick-row");
+      row.style.cursor = "pointer";
+      row.append(el("div", "name", label + (p.vis === v ? "  ✓" : "")));
+      row.addEventListener("click", async () => {
+        closeModal("likes-modal");
+        if (p.vis === v) return;
+        try {
+          await updateDoc(postRef(p.owner, p.id), { vis: v, aud: postAud(v) });
+          p.vis = v;
+          toast("공개 범위를 바꿨어요");
+          if (onChange) onChange();
+        } catch (err) { console.warn(err); toast("바꾸지 못했어요"); }
+      });
+      rows.push(row);
+    }
+  }
+  const del = el("div", "pick-row");
+  del.style.cursor = "pointer";
+  del.append(el("div", "name", "🗑️ 게시물 지우기"));
+  del.addEventListener("click", async () => {
+    closeModal("likes-modal");
+    if (!confirm("이 게시물을 지울까요?")) return;
+    try {
+      await deleteDoc(postRef(p.owner, p.id));
+      toast("게시물을 지웠어요");
+      if (onChange) onChange();
+    } catch (err) { console.warn(err); toast("지우지 못했어요"); }
+  });
+  rows.push(del);
+  $("likes-list").replaceChildren(...rows);
+  openModal("likes-modal");
+}
+
+/* ---------- 게시물 하나 + 댓글 ---------- */
+let viewPost = null;
+let viewPostOnChange = null;
+async function openPostView(p, onChange) {
+  viewPost = p;
+  viewPostOnChange = onChange || null;
+  const body = $("post-view-body");
+  body.replaceChildren(renderPostCard(p, () => { if (onChange) onChange(); }), el("div", "cmt-title", "댓글"), el("p", "oc-help", "불러오는 중..."));
+  $("comment-text").value = "";
+  openModal("post-view-modal");
+  await loadComments();
+}
+async function loadComments() {
+  const p = viewPost;
+  if (!p) return;
+  const body = $("post-view-body");
+  let list = [];
+  try {
+    const snap = await getDocs(query(collection(db, "users", p.owner, "posts", p.id, "comments"), limit(200)));
+    list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.at || 0) - (b.at || 0));
+  } catch (err) {
+    console.warn(err);
+  }
+  if (viewPost !== p) return;
+  p.cc = list.length;
+  const nodes = [renderPostCard(p, () => { if (viewPostOnChange) viewPostOnChange(); }), el("div", "cmt-title", `댓글 ${list.length}`)];
+  if (!list.length) nodes.push(el("p", "oc-help", "첫 댓글을 써 보세요!"));
+  for (const c of list) {
+    const u = postUser(c.from, c.nick);
+    const row = el("div", "cmt");
+    const box = el("div", "box");
+    box.append(el("div", "nm", postName(c.from, c.nick)), el("div", "tx", c.text || ""), el("div", "tm", timeAgo(c.at)));
+    row.append(makeAvatar(u), box);
+    if (c.from === myPhone || p.owner === myPhone) {
+      const del = el("button", "del", "지우기");
+      del.type = "button";
+      del.addEventListener("click", async () => {
+        if (!confirm("댓글을 지울까요?")) return;
+        try {
+          await deleteDoc(doc(db, "users", p.owner, "posts", p.id, "comments", c.id));
+          await updateDoc(postRef(p.owner, p.id), { cc: Math.max(0, (p.cc || 1) - 1) }).catch(() => {});
+          loadComments();
+        } catch (err) { console.warn(err); toast("지우지 못했어요"); }
+      });
+      row.append(del);
+    }
+    nodes.push(row);
+  }
+  body.replaceChildren(...nodes);
+  body.scrollTop = body.scrollHeight;
+}
+$("comment-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const p = viewPost;
+  const text = $("comment-text").value.trim().slice(0, 300);
+  if (!p || !text || !myPhone) return;
+  if (banActive(myBan)) return toast("정지된 계정은 댓글을 쓸 수 없어요");
+  $("comment-text").value = "";
+  const at = Date.now();
+  try {
+    const cid = String(at).padStart(14, "0") + Math.random().toString(36).slice(2, 6);
+    await setDoc(doc(db, "users", p.owner, "posts", p.id, "comments", cid), {
+      from: myPhone, nick: String((me && me.nickname) || "").slice(0, 12), text, at,
+    });
+    await updateDoc(postRef(p.owner, p.id), { cc: (p.cc || 0) + 1 }).catch(() => {});
+    p.cc = (p.cc || 0) + 1;
+    await loadComments();
+    if (viewPostOnChange) viewPostOnChange();
+  } catch (err) {
+    console.warn(err);
+    $("comment-text").value = text;
+    toast("댓글을 쓰지 못했어요");
+  }
+});
+
+/* ---------- 게시물 쓰기 ---------- */
+let postDraftImgs = [];
+function renderPostDraft() {
+  $("post-photos").replaceChildren(...postDraftImgs.map((src, i) => {
+    const box = el("div", "pp");
+    box.style.backgroundImage = `url("${src}")`;
+    const x = el("button", "", "✕");
+    x.type = "button";
+    x.setAttribute("aria-label", "사진 빼기");
+    x.addEventListener("click", () => { postDraftImgs.splice(i, 1); renderPostDraft(); });
+    box.append(x);
+    return box;
+  }));
+  $("post-add-photo").disabled = postDraftImgs.length >= POST_IMG_MAX;
+}
+function openPostWrite() {
+  if (!myPhone) return;
+  if (banActive(myBan)) return toast("정지된 계정은 게시물을 올릴 수 없어요");
+  $("post-form").reset();
+  postDraftImgs = [];
+  renderPostDraft();
+  $("post-vis").value = "friends";
+  openModal("post-modal");
+  setTimeout(() => $("post-text").focus(), 80);
+}
+$("post-write-btn").addEventListener("click", openPostWrite);
+$("post-add-photo").addEventListener("click", () => $("post-photo-input").click());
+$("post-photo-input").addEventListener("change", async (e) => {
+  const files = [...e.target.files].slice(0, POST_IMG_MAX - postDraftImgs.length);
+  e.target.value = "";
+  for (const f of files) {
+    try { postDraftImgs.push(await compressImage(f, { maxSide: 1280, quality: 0.72, maxBytes: 200000 })); }
+    catch (err) { toast(err.message || "사진을 못 불러왔어요"); }
+  }
+  renderPostDraft();
+});
+$("post-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("post-text").value.trim();
+  if (!text && !postDraftImgs.length) return toast("글이나 사진을 넣어 주세요");
+  const btn = $("post-submit");
+  btn.disabled = true;
+  btn.textContent = "올리는 중...";
+  try {
+    await createPost({ text, imgs: postDraftImgs, vis: $("post-vis").value, kind: "post" });
+    closeModal("post-modal");
+    postDraftImgs = [];
+    toast("게시물을 올렸어요 🎉");
+    loadFeed(true);
+  } catch (err) {
+    console.warn(err);
+    toast("올리지 못했어요 (Firestore 규칙 확인)");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "올리기";
+  }
+});
+
+/* ---------- 소식 탭 (친구들 게시물 모아보기) ---------- */
+let feedPosts = [];
+let feedAt = 0;
+let feedLoading = false;
+function feedSeenKey() { return "onchat-feed-seen-" + myPhone; }
+function feedSeen() { try { return Number(localStorage.getItem(feedSeenKey()) || 0); } catch (e) { return 0; } }
+function markFeedSeen() {
+  const newest = feedPosts.reduce((a, p) => Math.max(a, p.at || 0), 0);
+  try { localStorage.setItem(feedSeenKey(), String(Math.max(feedSeen(), newest))); } catch (e) { /* 괜찮음 */ }
+  updateFeedBadge();
+}
+function updateFeedBadge() {
+  const seen = feedSeen();
+  const n = feedPosts.filter((p) => p.owner !== myPhone && (p.at || 0) > seen).length;
+  const b = $("posts-tab-badge");
+  b.textContent = n > 99 ? "99+" : String(n);
+  b.classList.toggle("hidden", n === 0);
+}
+async function loadFeed(force) {
+  if (!myPhone || feedLoading) return;
+  if (!force && Date.now() - feedAt < FEED_FRESH) { renderFeed(); return; }
+  feedLoading = true;
+  const list = $("feed-list");
+  if (!feedPosts.length) list.replaceChildren(el("p", "feed-empty", "불러오는 중..."));
+  try {
+    const owners = [myPhone, ...friends.map((f) => f.phone).filter((p) => !blocked.has(p))].slice(0, 40);
+    const all = await Promise.all(owners.map((p) => fetchPosts(p, 6)));
+    feedPosts = all.flat().sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 60);
+    feedAt = Date.now();
+  } finally {
+    feedLoading = false;
+  }
+  renderFeed();
+  updateFeedBadge();
+}
+function renderFeed() {
+  const list = $("feed-list");
+  if (!feedPosts.length) {
+    list.replaceChildren(el("p", "feed-empty", "아직 소식이 없어요.\n오른쪽 위 ✏️ 를 눌러 첫 게시물을 올려 보세요!"));
+    return;
+  }
+  list.replaceChildren(...feedPosts.map((p) => renderPostCard(p, () => loadFeed(true))));
+}
+$("feed-refresh").addEventListener("click", () => loadFeed(true));
+
+/* ---------- 어떤 사람의 게시물 모아보기 ---------- */
+async function openUserPosts(user) {
+  const box = $("posts-list");
+  $("posts-modal-title").textContent = (user.phone === myPhone ? "내" : postName(user.phone, user.nickname) + "님의") + " 게시물";
+  box.replaceChildren(el("p", "feed-empty", "불러오는 중..."));
+  openModal("posts-modal");
+  const posts = (await fetchPosts(user.phone, 40)).sort((a, b) => (b.at || 0) - (a.at || 0));
+  if ($("posts-modal").classList.contains("hidden")) return;
+  if (!posts.length) {
+    box.replaceChildren(el("p", "feed-empty", user.phone === myPhone ? "아직 올린 게시물이 없어요.\n소식 탭에서 올려 보세요!" : "아직 볼 수 있는 게시물이 없어요."));
+    return;
+  }
+  box.replaceChildren(...posts.map((p) => renderPostCard(p, () => openUserPosts(user))));
+}
+
+/* ---------- 프로필을 바꾸면 게시물로 남기기 ---------- */
+function autoPostOn() {
+  try { return localStorage.getItem("onchat-autopost") !== "off"; } catch (e) { return true; }
+}
+async function autoPostProfile(before) {
+  if (!autoPostOn() || !me) return;
+  const imgs = [];
+  if (me.photo && me.photo !== before.photo && safeImage(me.photo)) imgs.push(me.photo);
+  if (me.bg && me.bg !== before.bg && safeImage(me.bg)) imgs.push(me.bg);
+  const statusChanged = (me.statusMessage || "") !== (before.statusMessage || "") && (me.statusMessage || "").trim();
+  if (!imgs.length && !statusChanged) return;
+  try {
+    await createPost({ text: statusChanged ? me.statusMessage : "", imgs, vis: "friends", kind: "profile" });
+    toast("🖼️ 프로필 변경을 게시물로 남겼어요");
+    feedAt = 0;
+  } catch (err) { console.warn("autopost", err); }
+}
+
 /* ---------- 온챗 공식 프로필 편집 (제작자) ---------- */
 let oceDraft = null;
 function renderOce() {
@@ -2731,9 +3174,10 @@ function showTab(name) {
   document.querySelectorAll(".tabbar button").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === name);
   });
-  for (const tab of ["friends", "chats", "settings"]) {
+  for (const tab of ["friends", "chats", "posts", "settings"]) {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
   }
+  if (name === "posts") { loadFeed(false); setTimeout(markFeedSeen, 1200); }
 }
 
 /* ================= 팝업 열고 닫기 ================= */
@@ -3522,7 +3966,7 @@ function updateAppBadge() {
 // 방 목록이 바뀔 때마다: 내 안 읽음 수가 늘어난 방 = 새 메시지 도착
 function checkNewMessages() {
   updateAppBadge();
-  if (!roomsLoaded) { markActiveToday(); setTimeout(() => { if (!bdayChecked) { bdayChecked = true; checkBirthdays(); } }, 2500); loadOutbox(); updateOffline(); setTimeout(flushOutbox, 1500); setTimeout(runScheduled, 2500); setTimeout(maybeShowNews, 800); }
+  if (!roomsLoaded) { markActiveToday(); setTimeout(() => loadFeed(true), 4000); setTimeout(() => { if (!bdayChecked) { bdayChecked = true; checkBirthdays(); } }, 2500); loadOutbox(); updateOffline(); setTimeout(flushOutbox, 1500); setTimeout(runScheduled, 2500); setTimeout(maybeShowNews, 800); }
   const firstTime = !roomsLoaded;
   roomsLoaded = true;
   for (const room of allRooms) {
@@ -4063,6 +4507,12 @@ function openProfile(user, isMe) {
   const actions = $("pf-actions");
   actions.replaceChildren();
 
+  if (!user.official && user.phone) {
+    const pb = el("button", "btn ghost", "📷 게시물");
+    pb.addEventListener("click", () => { closeModal("profile-modal"); openUserPosts(user); });
+    actions.append(pb);
+  }
+
   if (!isMe && !user.official && user.phone && user.birthday === todayMD()) {
     const cb = el("button", "btn", "🎉 생일 축하하기");
     cb.addEventListener("click", () => celebrate(user));
@@ -4173,6 +4623,7 @@ function openEditProfile() {
   $("edit-nickname").value = me.nickname;
   $("edit-status").value = me.statusMessage || "";
   fillBdaySelects(me.birthday || "");
+  $("edit-autopost").checked = autoPostOn();
   refreshEditAvatar();
   renderBgPicker();
   renderDecoGrid();
@@ -4414,9 +4865,12 @@ $("edit-form").addEventListener("submit", async (e) => {
   try {
     const birthday = readBdaySelects();
     if (birthday === null) { toast("없는 날짜예요. 생일을 다시 골라 주세요"); return; }
+    const beforeProfile = { photo: me.photo || "", bg: me.bg || "", statusMessage: me.statusMessage || "" };
+    try { localStorage.setItem("onchat-autopost", $("edit-autopost").checked ? "on" : "off"); } catch (err) { /* 괜찮음 */ }
     await updateDoc(doc(db, "users", myPhone), { nickname, statusMessage, photo: editPhoto, bg: editBg, bgStickers: cleanStickers(editStickers), birthday });
     closeModal("edit-modal");
     toast("프로필을 저장했어요");
+    setTimeout(() => autoPostProfile(beforeProfile), 900); // 내 프로필이 새로 들어온 뒤에 비교
   } catch (err) {
     console.error(err);
     toast("저장에 실패했어요");

@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261129a">
+  <link rel="stylesheet" href="css/style.css?b=20261129b">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -142,6 +142,21 @@
       </div>
 
       <!-- 설정 탭 -->
+      <div id="tab-posts" class="tab-page hidden">
+        <header class="topbar">
+          <h2>소식</h2>
+          <div class="topbar-btns">
+            <button id="feed-refresh" class="icon-btn" title="새로고침" aria-label="새로고침">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+            </button>
+            <button id="post-write-btn" class="icon-btn" title="게시물 쓰기" aria-label="게시물 쓰기">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/></svg>
+            </button>
+          </div>
+        </header>
+        <div id="feed-list" class="feed"></div>
+      </div>
+
       <div id="tab-settings" class="tab-page hidden">
         <header class="topbar"><h2>설정</h2></header>
         <div id="settings-me"></div>
@@ -237,6 +252,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12c0 4.4-4 8-9 8-1.4 0-2.7-.3-3.9-.8L3 20l1.1-3.9C3.4 14.9 3 13.5 3 12c0-4.4 4-8 9-8s9 3.6 9 8z"/></svg>
           채팅
           <span id="chat-tab-badge" class="tab-badge hidden"></span>
+        </button>
+        <button data-tab="posts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l4.5-4.5 3 3L15 12l5 5"/></svg>
+          소식
+          <span id="posts-tab-badge" class="tab-badge hidden"></span>
         </button>
         <button data-tab="settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -390,6 +410,7 @@
           <input id="edit-nickname" class="input" type="text" maxlength="12" required>
           <label class="field-label" for="edit-status">상태메시지</label>
           <input id="edit-status" class="input" type="text" maxlength="40" placeholder="상태메시지를 입력해 주세요">
+          <label class="del-check"><input id="edit-autopost" type="checkbox"> 바꾼 내용을 게시물로 남기기</label>
           <label class="field-label">생일 (친구들에게 알려져요 · 선택)</label>
           <div class="bday-row">
             <select id="edit-bmonth" class="input"></select>
@@ -609,6 +630,56 @@
           <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div id="bans-list" class="pick-list"></div>
+      </div>
+    </div>
+
+    <!-- ========== 게시물 쓰기 ========== -->
+    <div id="post-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3 id="post-modal-title">게시물 쓰기</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <form id="post-form" class="form">
+          <textarea id="post-text" class="input post-text" rows="4" maxlength="1000" placeholder="무슨 일이 있었나요?"></textarea>
+          <div id="post-photos" class="post-photos"></div>
+          <input id="post-photo-input" type="file" accept="image/*" multiple hidden>
+          <div class="post-tools">
+            <button id="post-add-photo" class="btn sm ghost" type="button">📷 사진 추가</button>
+            <select id="post-vis" class="input post-vis">
+              <option value="all">🌍 전체 공개</option>
+              <option value="friends" selected>👥 친구만</option>
+              <option value="me">🔒 나만 보기</option>
+            </select>
+          </div>
+          <button id="post-submit" class="btn" type="submit">올리기</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- ========== 게시물 하나 보기 (댓글) ========== -->
+    <div id="post-view-modal" class="overlay hidden">
+      <div class="sheet tall">
+        <div class="sheet-head">
+          <h3>게시물</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="post-view-body" class="post-view-body"></div>
+        <form id="comment-form" class="comment-form">
+          <input id="comment-text" class="input" type="text" maxlength="300" placeholder="댓글 쓰기" autocomplete="off">
+          <button class="btn sm" type="submit">등록</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- ========== 어떤 사람의 게시물 모아보기 ========== -->
+    <div id="posts-modal" class="overlay hidden">
+      <div class="sheet tall">
+        <div class="sheet-head">
+          <h3 id="posts-modal-title">게시물</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="posts-list" class="feed"></div>
       </div>
     </div>
 
@@ -898,6 +969,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261129a"></script>
+  <script type="module" src="js/app.js?b=20261129b"></script>
 </body>
 </html>
