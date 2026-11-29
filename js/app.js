@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261129b";
+import { EMOTICONS } from "./emoticons.js?b=20261129e";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -890,7 +890,7 @@ function renderOcHead() {
   $("oc-title").textContent = title;
   $("oc-sub").textContent = sub;
   $("oc-form").classList.toggle("hidden", ocMode === "inbox");
-  $("oc-text").placeholder = ocMode === "notice" ? "공지 내용 쓰기" : ocMode === "thread" ? "온챗으로 답장하기" : "온챗에 물어보기";
+  applyBan(); // 글쓰기 칸 안내문 + 정지 알림
 }
 
 function markOcSeen() {
@@ -915,6 +915,7 @@ function setOcMode(mode, phone) {
   $("oc-text").style.height = "";
   $("oc-screen").classList.remove("hidden");
   renderOcHead();
+  applyBan();
   renderOcList();
   const who = mode === "user" ? myPhone : mode === "thread" ? phone : null;
   if (mode === "user" || mode === "notice") markOcSeen();
@@ -937,6 +938,7 @@ function closeOc() {
   ocMode = null;
   ocThread = null;
   ocMsgs = [];
+  $("oc-ban").classList.add("hidden");
   $("oc-screen").classList.add("hidden");
   $("oc-form").reset();
   renderOcRow();
@@ -1012,7 +1014,8 @@ function renderOcList(keepBottom) {
       ...ocNotices.map((n) => ({ ...n, _notice: true })),
       ...ocMsgs,
     ].sort((a, b) => (a.at || 0) - (b.at || 0));
-    if (items.length === 0) nodes.push(el("p", "oc-empty", "안녕하세요! 온챗 공식 채팅이에요 👋\n궁금한 점이나 바라는 기능을 보내 주세요."));
+    if (banActive(myBan)) nodes.push(el("p", "oc-empty", "🚫 계정이 정지됐어요.\n" + (myBan.reason ? "사유: " + myBan.reason + "\n" : "") + (myBan.until === 0 ? "기간: 영구" : "풀리는 때: " + new Date(myBan.until).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })) + "\n할 말이 있으면 아래에 써 주세요."));
+    if (items.length === 0 && !banActive(myBan)) nodes.push(el("p", "oc-empty", "안녕하세요! 온챗 공식 채팅이에요 👋\n궁금한 점이나 바라는 기능을 보내 주세요."));
     for (const m of items) {
       if (m._notice) nodes.push(ocBubble(m, false, { notice: true }));
       else nodes.push(ocBubble(m, m.from !== OC_ID));
@@ -1143,7 +1146,8 @@ $("ocs-one-box").addEventListener("submit", async (e) => {
 // gifts/{번호} = { packs: { yagu: true } } — 제작자만 씀
 let giftPacks = {};
 function ownsPack(id) {
-  return !!(creatorMode || giftPacks[id]);
+  // 제작자 선물(gifts) 또는 온코인으로 산 것(coins.packs)
+  return !!(creatorMode || giftPacks[id] || (myCoins.packs && myCoins.packs[id]));
 }
 function renderGiftTabs() {
   for (const [id, pack] of Object.entries(EMOTICONS)) {
@@ -1169,12 +1173,29 @@ function startGifts(phone) {
   return () => { stop(); giftPacks = {}; renderGiftTabs(); };
 }
 
+function giftPackId() { return $("gift-pack").value || "yagu"; }
+function paintGiftPreview() {
+  const id = giftPackId();
+  const pack = EMOTICONS[id];
+  if (!pack) return;
+  $("gift-preview").replaceChildren(...Object.keys(pack.items).slice(0, 8).map((k) => emoticonImg(id + "/" + k)));
+  $("gift-results").replaceChildren();
+}
 function openGift() {
   if (!creatorMode) return;
-  const prev = $("gift-preview");
-  if (!prev.childElementCount) prev.replaceChildren(...Object.keys(EMOTICONS.yagu.items).slice(0, 8).map((k) => emoticonImg("yagu/" + k)));
+  const sel = $("gift-pack");
+  if (!sel.childElementCount) {
+    for (const [id, pack] of Object.entries(EMOTICONS)) {
+      if (!pack.gift) continue;
+      const o = document.createElement("option");
+      o.value = id;
+      o.textContent = pack.name + (PACK_PRICE[id] ? ` (상점 🪙 ${PACK_PRICE[id]})` : "");
+      sel.append(o);
+    }
+    sel.addEventListener("change", paintGiftPreview);
+  }
+  paintGiftPreview();
   $("gift-nick").value = "";
-  $("gift-results").replaceChildren();
   openModal("gift-modal");
   setTimeout(() => $("gift-nick").focus(), 80);
 }
@@ -1183,10 +1204,12 @@ $("gift-row").addEventListener("click", openGift);
 async function setGift(u, on, row) {
   try {
     const at = Date.now();
+    const id = giftPackId();
+    const nm = (EMOTICONS[id] && EMOTICONS[id].name) || id;
     const batch = writeBatch(db);
-    batch.set(doc(db, "gifts", u.phone), { packs: { yagu: on }, at }, { merge: true });
+    batch.set(doc(db, "gifts", u.phone), { packs: { [id]: on }, at }, { merge: true });
     if (on) {
-      const text = `🎁 ${u.nickname}님에게 ⚾ 볼리 이모티콘을 선물했어요! 채팅에서 이모티콘 버튼을 눌러 보세요.`;
+      const text = `🎁 ${u.nickname}님에게 ${nm} 이모티콘을 선물했어요! 채팅에서 이모티콘 버튼을 눌러 보세요.`;
       batch.set(doc(collection(db, "support", u.phone, "messages")), { from: OC_ID, text, at });
       batch.set(doc(db, "support", u.phone), {
         phone: u.phone, nickname: String(u.nickname || "").slice(0, 12),
@@ -1237,7 +1260,7 @@ $("gift-form").addEventListener("submit", async (e) => {
       let has = false;
       try {
         const g = await getDoc(doc(db, "gifts", u.phone));
-        has = !!(g.exists() && g.data().packs && g.data().packs.yagu);
+        has = !!(g.exists() && g.data().packs && g.data().packs[giftPackId()]);
       } catch (err) { console.warn(err); }
       const row = el("div", "pick-row");
       renderGiftRow(row, u, has);
@@ -1250,6 +1273,177 @@ $("gift-form").addEventListener("submit", async (e) => {
   }
 });
 
+
+/* ---------- 온코인 ---------- */
+// coins/{번호} = { n: 코인 개수, streak: 연속 출석, lastAt: 마지막 출석(서버 시각), packs: { yagu: true } }
+const PACK_PRICE = { yagu: 50, xmas: 70 };
+const CHECK_GAP = 20 * 3600 * 1000;   // 출석은 20시간 지나야 다시 할 수 있어요
+const STREAK_GAP = 48 * 3600 * 1000;  // 48시간을 넘기면 연속이 끊겨요
+let myCoins = { n: 0, streak: 0, lastAt: 0, packs: {} };
+
+// 보너스: 3일마다 +2, 7일마다 +5, 30일마다 +20 (규칙 파일에도 똑같이 있어요)
+function coinGain(streak) {
+  return 1 + (streak % 3 === 0 ? 2 : 0) + (streak % 7 === 0 ? 5 : 0) + (streak % 30 === 0 ? 20 : 0);
+}
+function gainWhy(streak) {
+  const w = [];
+  if (streak % 30 === 0) w.push("30일 +20");
+  if (streak % 7 === 0) w.push("7일 +5");
+  if (streak % 3 === 0) w.push("3일 +2");
+  return w.length ? " (" + w.join(" · ") + ")" : "";
+}
+function coinRef(phone) { return doc(db, "coins", phone); }
+function canCheckIn() { return Date.now() - myCoins.lastAt >= CHECK_GAP; }
+function nextStreak() { return Date.now() - myCoins.lastAt > STREAK_GAP ? 1 : (myCoins.streak || 0) + 1; }
+function waitText() {
+  const left = Math.max(0, CHECK_GAP - (Date.now() - myCoins.lastAt));
+  const h = Math.floor(left / 3600000), m = Math.ceil((left % 3600000) / 60000);
+  return h ? `${h}시간 ${m}분 뒤` : `${m}분 뒤`;
+}
+function paintCoin() {
+  $("shop-coin").textContent = "🪙 " + (myCoins.n || 0);
+  $("shop-sub").textContent = canCheckIn()
+    ? "오늘 출석 아직 안 했어요!"
+    : `연속 ${myCoins.streak || 0}일 출석 중 · 다음 출석 ${waitText()}`;
+  if (!$("shop-modal").classList.contains("hidden")) renderShop();
+}
+function startCoins(phone) {
+  const stop = onSnapshot(coinRef(phone), (snap) => {
+    const d = snap.exists() ? snap.data() : null;
+    const before = myCoins.n;
+    myCoins = {
+      n: (d && d.n) || 0,
+      streak: (d && d.streak) || 0,
+      lastAt: tsMillis(d && d.lastAt),
+      packs: (d && d.packs) || {},
+    };
+    // 친구가 코인을 보내 줬을 때
+    if (d && d.got && d.got.from !== myPhone && myCoins.n > before && tsMillis(d.got.at) > Date.now() - 20000) {
+      toast(`🪙 ${nameOf(d.got.from)}님이 ${d.got.amt}코인을 선물했어요!`);
+    }
+    paintCoin();
+    renderGiftTabs();
+  }, (err) => console.warn(err));
+  return () => {
+    stop();
+    myCoins = { n: 0, streak: 0, lastAt: 0, packs: {} };
+    paintCoin();
+    renderGiftTabs();
+  };
+}
+
+async function checkIn(btn) {
+  if (!myPhone || !canCheckIn()) return;
+  const streak = nextStreak();
+  const got = coinGain(streak);
+  btn.disabled = true;
+  try {
+    const ref = coinRef(myPhone);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    await updateDoc(ref, { n: increment(got), streak, lastAt: serverTimestamp() });
+    toast(`📅 ${streak}일 연속 출석! 🪙 +${got}${gainWhy(streak)}`);
+    if (got >= 5) confetti();
+  } catch (err) {
+    console.warn(err);
+    toast("출석하지 못했어요 (Firestore 규칙 확인)");
+  }
+  btn.disabled = false;
+}
+
+async function buyPack(id, btn) {
+  const price = PACK_PRICE[id];
+  const pack = EMOTICONS[id];
+  if (!price || !pack || ownsPack(id)) return;
+  if ((myCoins.n || 0) < price) return toast(`🪙 ${price - (myCoins.n || 0)}코인이 더 필요해요`);
+  if (!confirm(`${pack.name} 이모티콘을 ${price}코인에 살까요?\n내 코인: ${myCoins.n} → ${myCoins.n - price}`)) return;
+  btn.disabled = true;
+  try {
+    const ref = coinRef(myPhone);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    await updateDoc(ref, { n: increment(-price), ["packs." + id]: true });
+    toast(`🎉 ${pack.name} 이모티콘을 샀어요!`);
+    confetti();
+  } catch (err) {
+    console.warn(err);
+    toast("사지 못했어요 (코인이 부족하거나 Firestore 규칙 확인)");
+  }
+  btn.disabled = false;
+}
+
+function renderShop() {
+  const box = $("coin-box");
+  box.replaceChildren(el("div", "big", "🪙 " + (myCoins.n || 0)), el("div", "sub", "내 온코인"));
+  if (canCheckIn()) {
+    const s = nextStreak();
+    const b = el("button", "btn", `📅 출석하기 🪙 +${coinGain(s)}${gainWhy(s)}`);
+    b.type = "button";
+    b.style.marginTop = "10px";
+    b.addEventListener("click", () => checkIn(b));
+    box.append(b);
+  } else {
+    box.append(el("div", "streak", `🔥 연속 ${myCoins.streak || 0}일 · 다음 출석 ${waitText()}`));
+  }
+
+  const list = $("shop-list");
+  const rows = [el("p", "oc-help", "출석은 하루 한 번! 3일마다 +2, 7일마다 +5, 30일마다 +20코인을 더 줘요.")];
+  for (const [id, pack] of Object.entries(EMOTICONS)) {
+    if (!pack.gift || !PACK_PRICE[id]) continue;
+    const item = el("div", "shop-item");
+    const head = el("div", "head");
+    head.append(el("span", "nm", pack.name), el("span", "price", "🪙 " + PACK_PRICE[id]));
+    const strip = el("div", "strip");
+    strip.replaceChildren(...Object.keys(pack.items).slice(0, 4).map((k) => emoticonImg(id + "/" + k)));
+    item.append(head, strip);
+    if (ownsPack(id)) {
+      item.append(el("div", "have", creatorMode ? "제작자는 다 쓸 수 있어요 ✓" : "이미 가지고 있어요 ✓"));
+    } else {
+      const b = el("button", "btn", (myCoins.n || 0) >= PACK_PRICE[id] ? "사기" : `${PACK_PRICE[id] - (myCoins.n || 0)}코인 부족`);
+      b.type = "button";
+      b.disabled = (myCoins.n || 0) < PACK_PRICE[id];
+      b.addEventListener("click", () => buyPack(id, b));
+      item.append(b);
+    }
+    rows.push(item);
+  }
+  list.replaceChildren(...rows);
+}
+$("shop-row").addEventListener("click", () => { renderShop(); openModal("shop-modal"); });
+
+/* 친구에게 코인 선물 (내 코인이 그만큼 깎여요) */
+let coinGiftTo = null;
+function openCoinGift(user) {
+  if (!myPhone || !user || !user.phone || user.phone === myPhone) return;
+  coinGiftTo = user;
+  $("coin-gift-who").textContent = `${user.nickname}님에게 보내요 · 내 코인 🪙 ${myCoins.n || 0} (보낸 만큼 내 코인이 줄어요)`;
+  $("coin-amount").value = String(Math.max(1, Math.min(5, myCoins.n || 1)));
+  $("coin-gift-msg").textContent = "";
+  openModal("coin-gift-modal");
+}
+$("coin-gift-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("coin-gift-msg");
+  const amt = Math.floor(Number($("coin-amount").value) || 0);
+  if (!coinGiftTo) return;
+  if (amt < 1 || amt > 50) return void (msg.textContent = "한 번에 1~50코인만 보낼 수 있어요.");
+  if ((myCoins.n || 0) < amt) return void (msg.textContent = `내 코인이 ${amt - (myCoins.n || 0)}개 부족해요.`);
+  msg.textContent = "보내는 중...";
+  try {
+    const to = coinGiftTo.phone;
+    const batch = writeBatch(db);
+    const mine = coinRef(myPhone);
+    if (!(await getDoc(mine)).exists()) await setDoc(mine, { n: 0, streak: 0, packs: {} });
+    batch.update(mine, { n: increment(-amt), gave: { to, amt, at: serverTimestamp() } });
+    batch.set(coinRef(to), { n: increment(amt), got: { from: myPhone, amt, at: serverTimestamp() } }, { merge: true });
+    await batch.commit();
+    closeModal("coin-gift-modal");
+    toast(`🪙 ${coinGiftTo.nickname}님에게 ${amt}코인을 선물했어요`);
+  } catch (err) {
+    console.warn(err);
+    msg.textContent = "보내지 못했어요. 코인이 모자라거나 Firestore 규칙을 확인해 주세요.";
+  }
+});
 
 /* ---------- 가입자 목록 (제작자) ---------- */
 let membersAll = [];
@@ -2012,6 +2206,11 @@ function applyBan() {
   const on = banActive(myBan);
   $("ban-banner").classList.toggle("hidden", !on || !currentRoom);
   if (on) $("ban-banner").textContent = banText(myBan);
+  // 온챗 공식 채팅: 왜 막혔는지 알려 주고, 여기서는 문의할 수 있다고 안내
+  $("oc-ban").classList.toggle("hidden", !on || ocMode !== "user");
+  if (on) $("oc-ban").textContent = banText(myBan).replace(" · 문의는 온챗 채팅으로", " · 여기에 문의를 쓸 수 있어요");
+  $("oc-text").placeholder = on && ocMode === "user" ? "정지 문의 쓰기 (여기는 보낼 수 있어요)"
+    : ocMode === "notice" ? "공지 내용 쓰기" : ocMode === "thread" ? "온챗으로 답장하기" : "온챗에 물어보기";
   if (currentRoom) {
     if (on) {
       $("chat-text").disabled = true;
@@ -3827,7 +4026,7 @@ function enterMain(phone) {
     (err) => console.error(err)
   );
 
-  stopListeners = [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startBanWatch(phone)];
+  stopListeners = [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startCoins(phone), startBanWatch(phone)];
   startPresence();
   checkPushHealth();
 
@@ -4513,6 +4712,11 @@ function openProfile(user, isMe) {
     actions.append(pb);
   }
 
+  if (!isMe && !user.official && user.phone && friendSet.has(user.phone)) {
+    const gb = el("button", "btn ghost", "🪙 코인 선물");
+    gb.addEventListener("click", () => { closeModal("profile-modal"); openCoinGift(user); });
+    actions.append(gb);
+  }
   if (!isMe && !user.official && user.phone && user.birthday === todayMD()) {
     const cb = el("button", "btn", "🎉 생일 축하하기");
     cb.addEventListener("click", () => celebrate(user));

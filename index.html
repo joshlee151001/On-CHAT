@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261129b">
+  <link rel="stylesheet" href="css/style.css?b=20261129e">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -227,6 +227,9 @@
           </button>
         </div>
         <div class="section-title">온챗</div>
+        <button id="shop-row" class="setting-row">
+          <span>🛍️ 이모티콘 상점<small class="setting-sub" id="shop-sub">출석하고 온코인 모아서 이모티콘 사기</small></span> <span id="shop-coin" class="setting-value">🪙 0</span>
+        </button>
         <button id="news-row" class="setting-row">
           <span>📰 업데이트 소식<small class="setting-sub">이번 버전에서 바뀐 것</small></span> <span class="setting-value">›</span>
         </button>
@@ -334,6 +337,7 @@
           <button class="emo-tab" data-pack="soda" type="button">소다</button>
           <button class="emo-tab" data-pack="mungge" type="button">뭉게</button>
           <button id="emo-tab-yagu" class="emo-tab hidden" data-pack="yagu" type="button">⚾ 볼리</button>
+          <button id="emo-tab-xmas" class="emo-tab hidden" data-pack="xmas" type="button">⛄ 눈송이</button>
           <button class="emo-tab" data-pack="emoji" type="button">😀 이모지</button>
         </div>
         <div id="emo-grid" class="emo-grid"></div>
@@ -436,6 +440,7 @@
         <div class="chat-titles"><h3 id="oc-title">온챗</h3><div id="oc-sub" class="chat-sub"></div></div>
       </header>
       <div id="oc-list"></div>
+      <div id="oc-ban" class="ban-banner hidden"></div>
       <form id="oc-form" class="chat-input">
         <textarea id="oc-text" rows="1" maxlength="2000" placeholder="온챗에 물어보기"></textarea>
         <button id="oc-send" class="send-btn" type="submit" aria-label="전송">
@@ -477,8 +482,10 @@
           <h3>🎁 이모티콘 선물하기</h3>
           <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
+        <label class="field-label" for="gift-pack">선물할 이모티콘</label>
+        <select id="gift-pack" class="input"></select>
         <div id="gift-preview" class="gift-preview"></div>
-        <p class="oc-help">선물받은 사람만 채팅에서 ⚾ 볼리 이모티콘을 쓸 수 있어요. 보낸 이모티콘은 누구나 볼 수 있어요.</p>
+        <p class="oc-help">선물받은 사람만 채팅에서 그 이모티콘을 쓸 수 있어요. 보낸 이모티콘은 누구나 볼 수 있어요.</p>
         <form id="gift-form" class="form">
           <label class="field-label" for="gift-nick">받는 사람 닉네임</label>
           <div class="oc-find">
@@ -630,6 +637,35 @@
           <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div id="bans-list" class="pick-list"></div>
+      </div>
+    </div>
+
+    <!-- ========== 이모티콘 상점 (온코인) ========== -->
+    <div id="shop-modal" class="overlay hidden">
+      <div class="sheet tall">
+        <div class="sheet-head">
+          <h3>🛍️ 이모티콘 상점</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="coin-box" class="coin-box"></div>
+        <div id="shop-list" class="shop-list"></div>
+      </div>
+    </div>
+
+    <!-- ========== 코인 선물 ========== -->
+    <div id="coin-gift-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>🪙 온코인 선물</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="coin-gift-who" class="oc-help"></p>
+        <form id="coin-gift-form" class="form">
+          <label class="field-label" for="coin-amount">보낼 코인 (1~50)</label>
+          <input id="coin-amount" class="input" type="number" min="1" max="50" value="5" inputmode="numeric" required>
+          <p id="coin-gift-msg" class="pw-msg"></p>
+          <button class="btn" type="submit">선물하기</button>
+        </form>
       </div>
     </div>
 
@@ -969,6 +1005,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261129b"></script>
+  <script type="module" src="js/app.js?b=20261129e"></script>
 </body>
 </html>
