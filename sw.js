@@ -1,7 +1,7 @@
 // OnChat 서비스 워커: 홈 화면 앱으로 열리게 하고, 알림을 누르면 그 채팅방을 열어 줌
-const CACHE = "onchat-v17"; // 빨리 열리게 (파일을 바꾸면 숫자 올리기)
+const CACHE = "onchat-v19"; // 빨리 열리게 (파일을 바꾸면 숫자 올리기)
 const LIB = "onchat-lib-13.1.0"; // Firebase 프로그램 (버전이 주소에 있어서 안 바뀜)
-const BUILD = "20261129h"; // index.html 의 ?b= 값과 똑같이
+const BUILD = "20261129j"; // index.html 의 ?b= 값과 똑같이
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png",
   "./css/style.css?b=" + BUILD, "./js/app.js?b=" + BUILD, "./js/emoticons.js?b=" + BUILD];
 
@@ -72,17 +72,14 @@ self.addEventListener("push", (e) => {
         await bc.put("/badge", new Response(String(n)));
         if (self.navigator.setAppBadge) await self.navigator.setAppBadge(n);
       } catch (err) { /* 지원 안 하는 기기 */ }
-      await self.registration.showNotification(data.title || "OnChat", {
+      const opts = {
         body: data.body || "새 메시지가 왔어요",
         tag: (data.roomId || "onchat") + "-" + Date.now(),
-        renotify: true,
-        silent: false,
-        vibrate: [200, 100, 200],
-        timestamp: Date.now(),
-        icon: "icon-192.png",
-        badge: "icon-192.png",
         data: { roomId: data.roomId },
-      });
+      };
+      // 아이폰: 꼭 필요한 것만 넣음. silent·vibrate 같은 걸 넣으면 아이폰이 소리 없이 띄울 수 있어서 뺌 (2026-11-29 실험)
+      if (!ios) Object.assign(opts, { renotify: true, silent: false, vibrate: [200, 100, 200], timestamp: Date.now(), icon: "icon-192.png", badge: "icon-192.png" });
+      await self.registration.showNotification(data.title || "OnChat", opts);
     })()
   );
 });

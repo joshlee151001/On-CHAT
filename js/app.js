@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261129h";
+import { EMOTICONS } from "./emoticons.js?b=20261129j";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1315,7 +1315,8 @@ function paintCoin() {
 }
 function startCoins(phone) {
   const stop = onSnapshot(coinRef(phone), (snap) => {
-    const d = snap.exists() ? snap.data() : null;
+    // estimate: 출석 직후 서버 시각이 아직 안 정해진 순간에도 "방금 출석함"으로 보이게
+    const d = snap.exists() ? snap.data({ serverTimestamps: "estimate" }) : null;
     const before = myCoins.n;
     myCoins = {
       n: (d && d.n) || 0,
@@ -1416,6 +1417,7 @@ function renderShop() {
   list.replaceChildren(...rows);
 }
 $("shop-row").addEventListener("click", () => { renderShop(); openModal("shop-modal"); });
+setInterval(() => { if (myPhone) paintCoin(); }, 60000); // "다음 출석 ○시간 뒤" 글씨를 1분마다 새로
 
 /* 친구에게 코인 선물 (내 코인이 그만큼 깎여요) */
 let coinGiftTo = null;

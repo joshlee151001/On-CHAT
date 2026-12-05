@@ -106,6 +106,70 @@ service cloud.firestore {
           && request.resource.data.nick.size() <= 12;
         allow delete: if signedIn() && (who == me() || phone == me());
       }
+      // 게시물 (프로필 소식): aud 에 'all' 또는 내 번호가 있으면 볼 수 있음
+      //   vis = all(전체) / friends(친구만) / me(나만)
+      //   aud = all → ['all'], friends → 올린 사람의 친구 번호들, me → []
+      function canSeePost() {
+        return phone == me() || resource.data.get('aud', []).hasAny(['all', me()]);
+      }
+      match /posts/{postId} {
+        allow read: if signedIn() && canSeePost();
+        allow create: if signedIn() && phone == me() && !banned()
+          && request.resource.data.keys().hasOnly(['at', 'text', 'imgs', 'vis', 'aud', 'kind', 'reacts', 'cc', 'nick'])
+          && request.resource.data.at is number
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 1000
+          && request.resource.data.imgs is list
+          && request.resource.data.imgs.size() <= 4
+          && request.resource.data.vis in ['all', 'friends', 'me']
+          && request.resource.data.aud is list
+          && request.resource.data.aud.size() <= 300
+          && request.resource.data.kind is string
+          && request.resource.data.kind.size() <= 12
+          && request.resource.data.reacts.size() == 0
+          && request.resource.data.cc == 0;
+        allow update: if signedIn() && canSeePost() && (
+          // 올린 사람: 글 고치기 · 공개 범위 바꾸기
+          (phone == me()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'vis', 'aud'])
+            && request.resource.data.vis in ['all', 'friends', 'me']
+            && request.resource.data.aud.size() <= 300
+            && request.resource.data.text.size() <= 1000)
+          ||
+          // 공감: 내 칸만
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reacts'])
+            && request.resource.data.reacts is map
+            && request.resource.data.reacts.diff(resource.data.get('reacts', {})).affectedKeys().hasOnly([me()])
+            && request.resource.data.reacts.get(me(), '') in ['', 'heart', 'like', 'haha', 'wow', 'sad', 'fire'])
+          ||
+          // 댓글 수: 1씩만
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cc'])
+            && request.resource.data.cc is number
+            && request.resource.data.cc >= 0
+            && request.resource.data.cc <= resource.data.get('cc', 0) + 1)
+        );
+        allow delete: if signedIn() && (phone == me() || isCreator());
+
+        match /comments/{cid} {
+          function postAud() {
+            return get(/databases/$(database)/documents/users/$(phone)/posts/$(postId)).data.get('aud', []);
+          }
+          allow read: if signedIn() && (phone == me() || postAud().hasAny(['all', me()]));
+          allow create: if signedIn() && !banned()
+            && (phone == me() || postAud().hasAny(['all', me()]))
+            && request.resource.data.keys().hasOnly(['from', 'nick', 'text', 'at'])
+            && request.resource.data.from == me()
+            && request.resource.data.text is string
+            && request.resource.data.text.size() > 0
+            && request.resource.data.text.size() <= 300
+            && request.resource.data.nick is string
+            && request.resource.data.nick.size() <= 12
+            && request.resource.data.at is number;
+          allow update: if false;
+          allow delete: if signedIn() && (resource.data.from == me() || phone == me() || isCreator());
+        }
+      }
+
       // 프로필 방문자 수: 숫자만 1씩 올리기 (누가 봤는지는 저장 안 함), 본인과 제작자만 보기
       match /visits/{d} {
         allow get: if signedIn() && (phone == me() || isCreator());
@@ -159,10 +223,110 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['packs', 'at'])
         && request.resource.data.packs is map;
     }
+    function giftedPack(p) {
+      return exists(/databases/$(database)/documents/gifts/$(me()))
+        && get(/databases/$(database)/documents/gifts/$(me())).data.get('packs', {}).get(p, false) == true;
+    }
+    function boughtPack(p) {
+      return exists(/databases/$(database)/documents/coins/$(me()))
+        && get(/databases/$(database)/documents/coins/$(me())).data.get('packs', {}).get(p, false) == true;
+    }
     function canUseEmo(emo) {
-      return !emo.matches('^yagu/.*')
+      return !emo.matches('^(yagu|xmas)/.*')
         || isCreator()
-        || get(/databases/$(database)/documents/gifts/$(me())).data.get('packs', {}).get('yagu', false) == true;
+        || giftedPack(emo.split('/')[0])
+        || boughtPack(emo.split('/')[0]);
+    }
+
+    // ===== 온코인 =====
+    // coins/{번호} = { n, streak, lastAt, packs, gave, got }
+    function coinKeys() {
+      return ['n', 'streak', 'lastAt', 'packs', 'gave', 'got'];
+    }
+    function coinGain(s) {
+      return 1 + (s % 3 == 0 ? 2 : 0) + (s % 7 == 0 ? 5 : 0) + (s % 30 == 0 ? 20 : 0);
+    }
+    function coinsNow(p) {
+      return exists(/databases/$(database)/documents/coins/$(p))
+        ? get(/databases/$(database)/documents/coins/$(p)).data.get('n', 0) : 0;
+    }
+    function coinsAfter(p) {
+      return getAfter(/databases/$(database)/documents/coins/$(p)).data.get('n', 0);
+    }
+    match /coins/{phone} {
+      // 출석: 20시간 지나야 한 번, 48시간 넘으면 연속 끊김, 보너스까지 정확히 맞아야 함
+      function attend() {
+        let gap = request.time.toMillis() - (('lastAt' in resource.data) ? resource.data.lastAt.toMillis() : 0);
+        let st = request.resource.data.get('streak', 0);
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'streak', 'lastAt'])
+          && gap >= 20 * 3600 * 1000
+          && request.resource.data.lastAt == request.time
+          && st is int
+          && st == (gap > 48 * 3600 * 1000 ? 1 : resource.data.get('streak', 0) + 1)
+          && request.resource.data.n == resource.data.get('n', 0) + coinGain(st);
+      }
+      // 상점에서 사기: 코인이 값만큼 정확히 줄고, 그 묶음 하나만 새로 생겨야 함
+      function buy(p, price) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'packs'])
+          && !(p in resource.data.get('packs', {}))
+          && request.resource.data.packs[p] == true
+          && request.resource.data.packs.keys().hasOnly(resource.data.get('packs', {}).keys().concat([p]))
+          && request.resource.data.packs.keys().hasAll(resource.data.get('packs', {}).keys())
+          && request.resource.data.n == resource.data.get('n', 0) - price
+          && request.resource.data.n >= 0;
+      }
+      // 친구에게 선물 (보내는 쪽): 내 코인이 줄고, 받는 쪽이 같은 양만큼 늘어야 함
+      function giveOut() {
+        let g = request.resource.data.get('gave', {});
+        return 'gave' in request.resource.data
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'gave'])
+          && g.keys().hasOnly(['to', 'amt', 'at'])
+          && g.to is string && g.to != me() && g.to.matches('^[0-9]{10,11}$')
+          && g.amt is int && g.amt >= 1 && g.amt <= 50
+          && g.at == request.time
+          && request.resource.data.n == resource.data.get('n', 0) - g.amt
+          && request.resource.data.n >= 0
+          && coinsAfter(g.to) == coinsNow(g.to) + g.amt;
+      }
+      // 친구에게 선물 (받는 쪽): 보낸 사람 코인이 같은 양만큼 줄었는지 확인
+      function takeInOk(amt, before) {
+        let g = request.resource.data.get('got', {});
+        return 'got' in request.resource.data
+          && g.keys().hasOnly(['from', 'amt', 'at'])
+          && g.from == me() && phone != me()
+          && g.amt is int && g.amt >= 1 && g.amt <= 50
+          && g.amt == amt
+          && request.resource.data.n == before + amt
+          && coinsAfter(me()) == coinsNow(me()) - amt;
+      }
+      function takeInUpdate() {
+        return 'got' in request.resource.data
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'got'])
+          && takeInOk(request.resource.data.get('got', {}).get('amt', 0), resource.data.get('n', 0));
+      }
+      function takeInCreate() {
+        return 'got' in request.resource.data
+          && request.resource.data.keys().hasOnly(['n', 'got'])
+          && takeInOk(request.resource.data.get('got', {}).get('amt', 0), 0);
+      }
+      allow get: if signedIn() && (phone == me() || isCreator());
+      allow list: if false;
+      // 제작자는 누구에게나 코인을 무한대로 줄 수 있음 (자기 코인은 안 줄어듦)
+      allow create: if signedIn() && (
+        (isCreator() && request.resource.data.keys().hasOnly(coinKeys()))
+        || (phone == me()
+          && request.resource.data.keys().hasOnly(['n', 'streak', 'packs'])
+          && request.resource.data.n == 0
+          && request.resource.data.streak == 0
+          && request.resource.data.packs.size() == 0)
+        || takeInCreate()
+      );
+      allow update: if signedIn() && (
+        (isCreator() && request.resource.data.keys().hasOnly(coinKeys()))
+        || (phone == me() && !banned() && (attend() || buy('yagu', 50) || buy('xmas', 70) || giveOut()))
+        || (!banned() && takeInUpdate())
+      );
+      allow delete: if isCreator();
     }
     match /support/{phone} {
       allow get: if signedIn() && (phone == me() || isCreator());
