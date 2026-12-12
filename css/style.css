@@ -1171,6 +1171,14 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 #ac-pick { position: fixed; inset: 0; z-index: 99998; background: rgba(229,72,77,0.08); cursor: crosshair; }
 #ac-pick p { position: absolute; top: 40%; left: 0; right: 0; margin: 0 auto; width: max-content; padding: 10px 16px; border-radius: 14px; background: rgba(0,0,0,0.75); color: #fff; font-size: 15px; font-weight: 700; pointer-events: none; }
 .setting-sub.warn { color: #e5484d; font-weight: 700; }
+/* ===== 알림 켜라고 알려 주는 카드 ===== */
+.push-nudge { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 60; max-width: 456px; margin: 0 auto; display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: 18px; background: var(--sheet); box-shadow: 0 8px 28px rgba(0,0,0,.22); }
+.push-nudge .pn-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; line-height: 1.4; }
+.push-nudge .pn-text b { font-size: 15px; }
+.push-nudge .btn { flex: none; width: auto; padding: 9px 13px; font-size: 13px; border-radius: 11px; }
+/* ===== 알림 점검 ===== */
+.diag-body { margin: 0 4px 12px; padding: 12px; border-radius: 14px; background: var(--input-bg); font: 13px/1.7 inherit; font-family: inherit; white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
+.diag-btns { display: flex; flex-direction: column; gap: 8px; padding: 0 4px 10px; }
 /* ===== 온코인 · 이모티콘 상점 ===== */
 .coin-box { margin: 0 4px 14px; padding: 16px; border-radius: 18px; background: linear-gradient(135deg, #FFD98A, #FFB347); color: #5A3A00; text-align: center; }
 .coin-box .big { font-size: 34px; font-weight: 900; font-variant-numeric: tabular-nums; }
