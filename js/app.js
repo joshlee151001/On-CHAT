@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261129j";
+import { EMOTICONS } from "./emoticons.js?b=20261212b";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1622,7 +1622,7 @@ $("delete-acc-form").addEventListener("submit", async (e) => {
     batch.delete(doc(db, "accounts", user.uid));
     await batch.commit();
     // 5) 알림 끄기, 이 기기 기록 지우기
-    if (pushOn()) { await unsubscribePush().catch(() => {}); writePref("onchat-push", false); }
+    if (pushOn()) { await unsubscribePush().catch(() => {}); setPushChoice("relogin"); }
     try {
       for (const k of Object.keys(localStorage)) if (k.includes(phone) || k === "onchat-lock") localStorage.removeItem(k);
     } catch (err) { /* 괜찮음 */ }
@@ -4436,8 +4436,144 @@ $("push-test-row").addEventListener("click", async () => {
     toast("알림을 띄우지 못했어요");
   }
 });
+/* ---------- 🔍 알림 점검: 어디서 막히는지 한 줄씩 보여 줌 ---------- */
+let lastNotify = null; // 내가 마지막으로 메시지를 보냈을 때 알림 서버가 뭐라고 했는지
+const PUSH_CODE = { 201: "보냄 ✅", 200: "보냄 ✅", 202: "보냄 ✅", 403: "서버 키가 안 맞음 ❌", 404: "죽은 주소 ❌", 410: "죽은 주소 ❌", 413: "내용이 너무 큼 ❌", 429: "너무 많이 보냄 ❌", 0: "보내다 오류 ❌" };
+function pushCodeText(st) { return (PUSH_CODE[st] || "이상한 응답 ❌") + ` (${st})`; }
+function pushHostName(h) {
+  if (/apple/.test(h)) return "아이폰";
+  if (/fcm|google/.test(h)) return "갤럭시/크롬";
+  if (/mozilla/.test(h)) return "파이어폭스";
+  if (/windows|microsoft/.test(h)) return "윈도우 엣지";
+  return h;
+}
+async function pushDiag(extraDelay) {
+  const L = [];
+  const add = (ok, text) => L.push((ok === true ? "✅ " : ok === false ? "❌ " : "ℹ️ ") + text);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  add(null, `버전 ${(document.querySelector('script[src*="app.js"]') || {}).src?.split("b=")[1] || "?"} · ${isIOS() ? "아이폰" : /Android/.test(navigator.userAgent) ? "안드로이드" : "컴퓨터"} · ${standalone ? "홈 화면 앱" : "브라우저"}`);
+  if (isIOS() && !standalone) add(false, "아이폰은 홈 화면에 추가한 아이콘으로 열어야 알림이 와요");
+  add(!!prefs.notify, "앱 설정: 새 메시지 알림 " + (prefs.notify ? "켜짐" : "꺼짐"));
+  add(pushOn(), "앱 설정: 앱 꺼져도 알림 받기 " + (pushOn() ? "켜짐" : "꺼짐 → 이걸 켜야 해요"));
+  if (!pushSupported()) { add(false, "이 브라우저는 앱 꺼진 알림을 못 써요"); return L; }
+  add(Notification.permission === "granted", "폰/브라우저 알림 허용: " + Notification.permission);
+  if (Notification.permission !== "granted") return L;
+  let reg = null, sub = null;
+  try {
+    reg = await navigator.serviceWorker.getRegistration();
+    add(!!(reg && reg.active), "서비스 워커: " + (reg && reg.active ? "켜져 있음" : "없음"));
+    if (reg) sub = await reg.pushManager.getSubscription();
+  } catch (e) { add(false, "서비스 워커 확인 실패: " + (e && e.message)); }
+  add(!!sub, sub ? `이 기기 알림 주소: 있음 (${pushHostName(new URL(sub.endpoint).host)} …${sub.endpoint.slice(-6)})` : "이 기기 알림 주소: 없음");
+  if (!pushOn()) return L;
+  // 서버에 다시 등록
+  try {
+    const key = b64urlToBytes(await (await fetch(PUSH_URL + "/vapid")).text());
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const old = new Uint8Array(sub.options.applicationServerKey);
+      const same = old.length === key.length && !old.some((b, i) => b !== key[i]);
+      add(same, "서버 키: " + (same ? "맞음" : "안 맞음 → 다시 등록할게요"));
+    }
+  } catch (e) { add(false, "알림 서버에 연결 못 함: " + (e && e.message)); return L; }
+  let ok = false;
+  try { ok = await subscribePush(false, true); } catch (e) { add(false, "등록 오류: " + (e && e.message)); }
+  add(ok, "알림 서버에 이 기기 등록: " + (ok ? "됨" : "안 됨"));
+  pushBroken = !ok;
+  renderPushSettings();
+  if (!ok) return L;
+  // 서버가 진짜 알림을 내 기기들로 보내 봄
+  try {
+    const res = await pushApi("/selftest", { delay: extraDelay || 0 });
+    if (res && res.status === 404) add(null, "서버 테스트: 알림 서버가 옛날 버전이라 못 해요 (push-worker.js 를 새로 올려야 해요)");
+    else if (!res || !res.ok) add(false, "서버 테스트 실패: " + (res ? res.status + " " + (await res.text()).slice(0, 80) : "응답 없음"));
+    else {
+      const j = await res.json();
+      add(j.devices > 0, `서버에 등록된 내 기기: ${j.devices}대`);
+      (j.results || []).forEach((r) => {
+        const mine = sub && sub.endpoint.slice(-6) === r.tail;
+        add(r.status >= 200 && r.status < 300, `${pushHostName(r.host)} …${r.tail}${mine ? " (이 기기)" : ""}: ${pushCodeText(r.status)}${r.err ? " " + r.err : ""}`);
+      });
+      if (j.watching) add(null, "지금 내가 '온챗 보는 중'으로 표시돼 있어요 → 이럴 땐 친구 메시지 알림을 안 보내요");
+      if (extraDelay) add(null, `${extraDelay}초 뒤에 알림을 한 번 더 보내요. 지금 앱을 끄고 기다려 보세요!`);
+    }
+  } catch (e) { add(false, "서버 테스트 오류: " + (e && e.message)); }
+  if (lastNotify) {
+    const d = lastNotify;
+    add(d.status === 200 && d.sent > 0, `내가 마지막으로 보낸 메시지(${timeAgo(d.at)}): 서버 응답 ${d.status}, ${d.sent}대에 보냄`);
+    (d.detail || []).forEach((x, i) => add(null, `  받는 사람 ${i + 1}: ${x.subs >= 0 ? `기기 ${x.subs}대` : "안 보냄"}${x.why ? ", 안 보낸 이유: " + x.why : ""}${x.st && x.st.length ? ", 결과 " + x.st.join("/") : ""}`));
+  } else add(null, "내가 보낸 메시지의 알림 결과: 아직 없음 (메시지를 하나 보낸 뒤 다시 눌러 보세요)");
+  return L;
+}
+async function runPushDiag(delay) {
+  const box = $("diag-body");
+  box.textContent = "점검하는 중...";
+  let lines;
+  try { lines = await pushDiag(delay); } catch (e) { lines = ["❌ 점검하다 오류: " + (e && e.message)]; }
+  box.textContent = lines.join("\n");
+}
+$("push-diag-row").addEventListener("click", () => { openModal("diag-modal"); runPushDiag(0); });
+$("diag-again").addEventListener("click", () => runPushDiag(0));
+$("diag-delay").addEventListener("click", () => runPushDiag(10));
+$("diag-copy").addEventListener("click", async () => { await copyText($("diag-body").textContent); toast("복사했어요"); });
+
+// "앱 꺼져도 알림 받기" 를 어떻게 골랐나: "on" 켬 / "off" 본인이 직접 끔 / "relogin" 로그아웃해서 잠깐 꺼짐 / null 고른 적 없음
+function pushChoice() {
+  try { return localStorage.getItem("onchat-push"); } catch (e) { return null; }
+}
+function setPushChoice(v) {
+  try { localStorage.setItem("onchat-push", v); } catch (e) { /* 괜찮음 */ }
+}
+// 로그인하면: 직접 끈 사람이 아니면 알림을 자동으로 켜거나, 켜라고 물어봄
+async function autoPush() {
+  if (!PUSH_URL || !pushSupported() || pushOn()) return;
+  let c = pushChoice();
+  // 예전 버전은 로그아웃할 때도 "off" 로 적었음 → 직접 끈 건지 알 수 없어서 딱 한 번만 다시 물어봄
+  let mig = "";
+  try { mig = localStorage.getItem("onchat-push-mig1") || ""; } catch (e) { /* 괜찮음 */ }
+  if (!mig) {
+    try { localStorage.setItem("onchat-push-mig1", "1"); } catch (e) { /* 괜찮음 */ }
+    if (c === "off") c = "relogin";
+  }
+  if (c === "off") return;
+  if (Notification.permission === "granted") {
+    // 이미 허락한 폰 → 물어볼 것 없이 바로 등록
+    try { if (await subscribePush(false, true)) { setPushChoice("on"); pushBroken = false; renderPushSettings(); } } catch (e) { console.warn(e); }
+    return;
+  }
+  if (Notification.permission === "default") showPushNudge();
+}
+function showPushNudge() {
+  if (document.getElementById("push-nudge")) return;
+  let snooze = 0;
+  try { snooze = Number(localStorage.getItem("onchat-push-snooze")) || 0; } catch (e) { /* 괜찮음 */ }
+  if (Date.now() < snooze) return;
+  const card = el("div", "push-nudge");
+  card.id = "push-nudge";
+  const txt = el("div", "pn-text");
+  txt.append(el("b", "", "🔔 알림을 켤까요?"), el("span", "", "앱을 꺼도 새 메시지를 알려드려요"));
+  const yes = el("button", "btn sm", "켜기");
+  const no = el("button", "btn sm ghost", "나중에");
+  yes.type = no.type = "button";
+  yes.addEventListener("click", async () => {
+    yes.disabled = true;
+    let ok = false;
+    try { ok = await subscribePush(true, true); } catch (e) { console.warn(e); }
+    card.remove();
+    if (ok) { setPushChoice("on"); pushBroken = false; toast("이제 앱을 꺼도 알림이 와요 🔔"); }
+    else toast(Notification.permission === "denied" ? "알림이 차단돼 있어요. 폰 설정에서 허용해 주세요" : "알림을 켜지 못했어요. 설정 → 알림 점검을 눌러 보세요");
+    renderPushSettings();
+  });
+  no.addEventListener("click", () => {
+    try { localStorage.setItem("onchat-push-snooze", String(Date.now() + 3 * 86400000)); } catch (e) { /* 괜찮음 */ }
+    card.remove();
+  });
+  card.append(txt, yes, no);
+  document.body.append(card);
+}
+
 // 앱을 열 때: 알림을 켜 뒀는데 폰에서 알림이 끊겼으면 알려 줌
 async function checkPushHealth() {
+  try { await autoPush(); } catch (e) { console.warn(e); }
   if (!pushOn() || !PUSH_URL || !pushSupported()) { pushBroken = false; renderPushSettings(); return; }
   let ok = false;
   try { ok = await subscribePush(false); } catch (e) { console.warn(e); ok = false; }
@@ -4507,7 +4643,14 @@ function requestPush(roomId, room, kind) {
     const pr = presence.get(p);
     return pr && pr.online && (pr.conns || []).some(isWatchingValue);
   });
-  pushApi("/notify", { roomId, skip, kind: kind || "", appUrl: location.origin + location.pathname }).catch(() => {});
+  pushApi("/notify", { roomId, skip, kind: kind || "", appUrl: location.origin + location.pathname })
+    .then(async (res) => {
+      if (!res) return;
+      let j = {};
+      try { j = await res.json(); } catch (e) { /* 글자로 온 오류 */ }
+      lastNotify = { at: Date.now(), status: res.status, sent: j.sent || 0, detail: j.detail || null, skipped: skip.length };
+    })
+    .catch(() => { lastNotify = { at: Date.now(), status: 0, sent: 0, detail: null, skipped: skip.length }; });
 }
 
 /* ================= 차단 ================= */
@@ -7102,16 +7245,20 @@ function lockShown() {
 function presenceValue() {
   // Face ID 잠금 화면이 떠 있으면 메시지를 못 읽으니까 "안 보는 중"으로 침
   // (안 그러면 서버가 "보고 있네" 하고 알림을 안 보냄)
-  return document.visibilityState === "visible" && !lockShown() ? rtdbNow() : 0;
+  // 컴퓨터는 창이 다른 창 뒤에 있어도 "visible" 이라서, 진짜 그 창을 쓰는 중(hasFocus)인지도 봄
+  // (안 그러면 컴퓨터에 온챗을 띄워만 놔도 폰으로 알림이 하나도 안 감)
+  return document.visibilityState === "visible" && document.hasFocus() && !lockShown() ? rtdbNow() : 0;
 }
 function setPresenceValue() {
   // 연결을 끊었다가 다시 켜는 중이면 새 접속 정보가 따로 만들어짐 (예전 것에 쓰면 안 지워진 채 남음)
   if (myConnRef && !rtdbOff) dbSet(myConnRef, presenceValue()).catch(() => {});
 }
 document.addEventListener("visibilitychange", setPresenceValue);
+window.addEventListener("focus", setPresenceValue);
+window.addEventListener("blur", setPresenceValue);
 window.addEventListener("pagehide", () => { if (myConnRef && !rtdbOff) dbSet(myConnRef, 0).catch(() => {}); });
 function isWatchingValue(c) {
-  if (c === 1) return true; // 아직 업데이트 안 한 친구 폰 (예전 방식)
+  // (예전 방식의 1 은 이제 안 봄: 끊긴 접속에 1 이 남아 있으면 알림이 영영 안 갔음)
   return typeof c === "number" && c > 1 && Date.now() + serverOffset - c < WATCH_FRESH;
 }
 
@@ -7134,7 +7281,7 @@ function startPresence() {
     }
   });
   const stopOffset = onValue(dbRef(rtdb, ".info/serverTimeOffset"), (s) => { serverOffset = Number(s.val()) || 0; });
-  const beat = setInterval(() => { if (document.visibilityState === "visible") setPresenceValue(); }, 30000);
+  const beat = setInterval(() => { if (document.visibilityState === "visible" && document.hasFocus()) setPresenceValue(); }, 30000);
   presenceStops.push(() => {
     stop();
     stopOffset();
@@ -7931,11 +8078,14 @@ $("logout-btn").addEventListener("click", async () => {
   lastBadge = -1;
   if (!confirm("로그아웃할까요?")) return;
   // 이 기기로 내 알림이 계속 오지 않게
+  // (다시 로그인하면 자동으로 다시 켜지게 "relogin" 으로 적어 둠. 예전엔 "off" 로 적어서
+  //  로그아웃 한 번 하면 알림이 영영 꺼진 채였음 → 알림이 안 오던 가장 큰 이유)
   if (pushOn()) {
     await unsubscribePush().catch(() => {});
-    writePref("onchat-push", false);
+    setPushChoice("relogin");
   }
   cleanupSession();
+  { const pn = document.getElementById("push-nudge"); if (pn) pn.remove(); }
   showWelcome();
   await signOut(auth);
 });

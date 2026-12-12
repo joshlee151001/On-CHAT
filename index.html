@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261129j">
+  <link rel="stylesheet" href="css/style.css?b=20261212b">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -172,6 +172,9 @@
         </button>
         <button id="push-test-row" class="setting-row hidden">
           <span>🔔 알림 테스트<small class="setting-sub">이 폰을 알림 기기로 다시 등록해요 (아이폰은 앱이 켜져 있으면 소리가 안 나요)</small></span> <span class="setting-value">›</span>
+        </button>
+        <button id="push-diag-row" class="setting-row">
+          <span>🔍 알림 점검<small class="setting-sub">알림이 안 올 때 어디서 막히는지 찾아요</small></span> <span class="setting-value">›</span>
         </button>
         <button id="sound-row" class="setting-row">
           알림 소리 <span id="sound-switch" class="switch"></span>
@@ -693,6 +696,22 @@
       </div>
     </div>
 
+    <!-- ========== 알림 점검 ========== -->
+    <div id="diag-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>🔍 알림 점검</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <pre id="diag-body" class="diag-body"></pre>
+        <div class="diag-btns">
+          <button id="diag-delay" class="btn" type="button">10초 뒤 알림 받아 보기</button>
+          <button id="diag-again" class="btn ghost" type="button">다시 점검</button>
+          <button id="diag-copy" class="btn ghost" type="button">결과 복사</button>
+        </div>
+      </div>
+    </div>
+
     <!-- ========== 게시물 쓰기 ========== -->
     <div id="post-modal" class="overlay hidden">
       <div class="sheet scroll">
@@ -1029,6 +1048,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261129j"></script>
+  <script type="module" src="js/app.js?b=20261212b"></script>
 </body>
 </html>

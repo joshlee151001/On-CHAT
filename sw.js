@@ -1,7 +1,7 @@
 // OnChat 서비스 워커: 홈 화면 앱으로 열리게 하고, 알림을 누르면 그 채팅방을 열어 줌
-const CACHE = "onchat-v19"; // 빨리 열리게 (파일을 바꾸면 숫자 올리기)
+const CACHE = "onchat-v21"; // 빨리 열리게 (파일을 바꾸면 숫자 올리기)
 const LIB = "onchat-lib-13.1.0"; // Firebase 프로그램 (버전이 주소에 있어서 안 바뀜)
-const BUILD = "20261129j"; // index.html 의 ?b= 값과 똑같이
+const BUILD = "20261212b"; // index.html 의 ?b= 값과 똑같이
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png",
   "./css/style.css?b=" + BUILD, "./js/app.js?b=" + BUILD, "./js/emoticons.js?b=" + BUILD];
 
@@ -62,7 +62,7 @@ self.addEventListener("push", (e) => {
       const list = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const watching = list.some((c) => c.visibilityState === "visible" && c.focused);
       const ios = /iPhone|iPad|iPod/.test(self.navigator.userAgent);
-      if (watching && !ios) return;
+      if (watching && !ios && !data.force) return; // force = 알림 점검에서 보낸 것 (보고 있어도 띄움)
       if (ios && data.web_push === 8030 && e.notification) return;
       // 홈 화면 아이콘 숫자 +1 (앱을 열면 정확한 숫자로 다시 맞춰요)
       try {
