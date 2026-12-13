@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261212b";
+import { EMOTICONS } from "./emoticons.js?b=20261213e";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -193,7 +193,31 @@ function safeImage(src) {
   return typeof src === "string" && SAFE_IMAGE.test(src) ? src : "";
 }
 
+// 프로필 테두리 (온코인으로 삼) [id, 이름, 가격, 테두리 색]
+// 주의: 여기 목록 · css 의 .fr-○○ · firestore.rules 의 buy('f_○○', 가격) 와 frame 목록, 네 군데가 같아야 함
+const FRAMES = [
+  ["leaf", "새싹", 20],
+  ["ice", "얼음", 25],
+  ["rose", "장미", 25],
+  ["xmas", "크리스마스", 30],
+  ["gold", "황금", 35],
+  ["rainbow", "무지개", 45],
+];
+const FRAME_IDS = new Set(FRAMES.map((f) => f[0]));
+// 온코인으로 사는 배경 [id, 이름, 모양, 가격, 글씨 흰색?]  (id 는 coins.packs 의 키와 같음)
+const SHOP_BGS = [
+  ["b_candy", "사탕", "repeating-linear-gradient(135deg,#FFE3EC 0 18px,#FFF6D9 18px 36px,#DFF4FF 36px 54px)", 15, false],
+  ["b_heart", "하트", "radial-gradient(circle at 30% 30%,#FF9DBB 0 3px,transparent 3.5px) 0 0/26px 26px,radial-gradient(circle at 70% 70%,#FFC2D4 0 2px,transparent 2.5px) 0 0/26px 26px,#FFF0F5", 20, false],
+  ["b_snow", "눈 오는 밤", "radial-gradient(circle,#fff 0 1.6px,transparent 2px) 0 0/34px 34px,radial-gradient(circle,rgba(255,255,255,.7) 0 1.2px,transparent 1.6px) 17px 19px/34px 34px,linear-gradient(180deg,#152447,#3B5A8C)", 20, true],
+  ["b_aurora", "오로라", "linear-gradient(160deg,#0B1D3A 0%,#145A6B 35%,#3BC9A0 55%,#7B5BD6 78%,#1A1140 100%)", 25, true],
+  ["b_galaxy", "은하수", "radial-gradient(circle,#fff 0 1px,transparent 1.4px) 0 0/28px 28px,radial-gradient(circle,#FFE9A8 0 1.2px,transparent 1.6px) 13px 9px/44px 44px,linear-gradient(200deg,#2A0F4D,#12173F 55%,#3A1B5E)", 25, true],
+];
+function paintFrame(node, frame) {
+  for (const c of [...node.classList]) if (c === "fr" || c.startsWith("fr-")) node.classList.remove(c);
+  if (frame && FRAME_IDS.has(frame)) node.classList.add("fr", "fr-" + frame);
+}
 function paintAvatar(node, user) {
+  paintFrame(node, user.frame);
   const photo = safeImage(user.photo);
   if (photo) {
     node.style.backgroundImage = `url("${photo}")`;
@@ -1282,37 +1306,61 @@ $("gift-form").addEventListener("submit", async (e) => {
 
 /* ---------- 온코인 ---------- */
 // coins/{번호} = { n: 코인 개수, streak: 연속 출석, lastAt: 마지막 출석(서버 시각), packs: { yagu: true } }
-const PACK_PRICE = { yagu: 50, xmas: 70 };
-const CHECK_GAP = 20 * 3600 * 1000;   // 출석은 20시간 지나야 다시 할 수 있어요
-const STREAK_GAP = 48 * 3600 * 1000;  // 48시간을 넘기면 연속이 끊겨요
+const PACK_PRICE = { yagu: 55, xmas: 75, soccer: 120 };
+const SPECIAL = { soccer: "✨ 특별" };   // 상점에서 금색으로 눈에 띄게 보여요
+for (const [id, , price] of FRAMES) PACK_PRICE["f_" + id] = price;        // 프로필 테두리
+for (const [id, , , price] of SHOP_BGS) PACK_PRICE[id] = price;            // 채팅방 배경
+function shopItemName(id) {
+  if (EMOTICONS[id]) return EMOTICONS[id].name + " 이모티콘";
+  const f = FRAMES.find((x) => "f_" + x[0] === id);
+  if (f) return f[1] + " 테두리";
+  const b = SHOP_BGS.find((x) => x[0] === id);
+  return b ? b[1] + " 배경" : id;
+}
+// 출석은 "날짜"가 바뀌면 다시 할 수 있어요 (한국 시간 기준, 밤 12시에 넘어가요)
+// 빠뜨린 날의 코인은 나중에 못 받고, 하루라도 빠지면 연속은 1일부터 다시 시작해요
+function kstDay(ms) {
+  const d = new Date(ms + 9 * 3600000);
+  return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+}
 let myCoins = { n: 0, streak: 0, lastAt: 0, packs: {} };
 
 // 보너스: 3일마다 +2, 7일마다 +5, 30일마다 +20 (규칙 파일에도 똑같이 있어요)
 function coinGain(streak) {
-  return 1 + (streak % 3 === 0 ? 2 : 0) + (streak % 7 === 0 ? 5 : 0) + (streak % 30 === 0 ? 20 : 0);
+  return 1 + (streak % 3 === 0 ? 2 : 0) + (streak % 7 === 0 ? 15 : 0) + (streak % 30 === 0 ? 50 : 0);
 }
 function gainWhy(streak) {
   const w = [];
-  if (streak % 30 === 0) w.push("30일 +20");
-  if (streak % 7 === 0) w.push("7일 +5");
+  if (streak % 30 === 0) w.push("🎁 30일 상자 +50");
+  if (streak % 7 === 0) w.push("🎁 일주일 상자 +15");
   if (streak % 3 === 0) w.push("3일 +2");
   return w.length ? " (" + w.join(" · ") + ")" : "";
 }
 function coinRef(phone) { return doc(db, "coins", phone); }
-function canCheckIn() { return Date.now() - myCoins.lastAt >= CHECK_GAP; }
-function nextStreak() { return Date.now() - myCoins.lastAt > STREAK_GAP ? 1 : (myCoins.streak || 0) + 1; }
+function canCheckIn() { return !myCoins.lastAt || kstDay(myCoins.lastAt) !== kstDay(Date.now()); }
+function nextStreak() {
+  // 어제 출석했으면 연속 +1, 아니면 1일부터 다시
+  return myCoins.lastAt && kstDay(myCoins.lastAt) === kstDay(Date.now() - 86400000) ? (myCoins.streak || 0) + 1 : 1;
+}
 function waitText() {
-  const left = Math.max(0, CHECK_GAP - (Date.now() - myCoins.lastAt));
+  const d = new Date(Date.now() + 9 * 3600000);
+  const left = 86400000 - (d.getUTCHours() * 3600000 + d.getUTCMinutes() * 60000 + d.getUTCSeconds() * 1000);
   const h = Math.floor(left / 3600000), m = Math.ceil((left % 3600000) / 60000);
   return h ? `${h}시간 ${m}분 뒤` : `${m}분 뒤`;
 }
+function shopOpen() { return !$("tab-shop").classList.contains("hidden"); }
 function paintCoin() {
-  $("shop-coin").textContent = "🪙 " + (myCoins.n || 0);
-  $("shop-sub").textContent = canCheckIn()
-    ? "오늘 출석 아직 안 했어요!"
-    : `연속 ${myCoins.streak || 0}일 출석 중 · 다음 출석 ${waitText()}`;
-  if (!$("shop-modal").classList.contains("hidden")) renderShop();
+  // 출석 안 했으면 상점 탭에 빨간 점
+  $("shop-tab-badge").textContent = "!";
+  $("shop-tab-badge").classList.toggle("hidden", !myPhone || !canCheckIn());
+  if (shopOpen()) renderShop();
 }
+let shopFrameSeen = "";
+setInterval(() => { // 테두리를 끼고 빼면 상점 버튼(끼기/빼기)도 바로 바뀌게
+  const f = (me && me.frame) || "";
+  if (f !== shopFrameSeen) { shopFrameSeen = f; if (shopOpen()) renderShop(); }
+  checkFirstBonus();
+}, 500);
 function startCoins(phone) {
   const stop = onSnapshot(coinRef(phone), (snap) => {
     // estimate: 출석 직후 서버 시각이 아직 안 정해진 순간에도 "방금 출석함"으로 보이게
@@ -1323,6 +1371,9 @@ function startCoins(phone) {
       streak: (d && d.streak) || 0,
       lastAt: tsMillis(d && d.lastAt),
       packs: (d && d.packs) || {},
+      first: (d && d.first) || {},
+      inviter: (d && d.inviter) || "",
+      loaded: true,
     };
     // 친구가 코인을 보내 줬을 때
     if (d && d.got && d.got.from !== myPhone && myCoins.n > before && tsMillis(d.got.at) > Date.now() - 20000) {
@@ -1349,7 +1400,7 @@ async function checkIn(btn) {
     const snap = await getDoc(ref);
     if (!snap.exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
     await updateDoc(ref, { n: increment(got), streak, lastAt: serverTimestamp() });
-    toast(`📅 ${streak}일 연속 출석! 🪙 +${got}${gainWhy(streak)}`);
+    toast(streak % 7 === 0 ? `🎁 ${streak}일 개근 상자를 열었어요! 🪙 +${got}` : `📅 ${streak}일 연속 출석! 🪙 +${got}${gainWhy(streak)}`);
     if (got >= 5) confetti();
   } catch (err) {
     console.warn(err);
@@ -1360,17 +1411,17 @@ async function checkIn(btn) {
 
 async function buyPack(id, btn) {
   const price = PACK_PRICE[id];
-  const pack = EMOTICONS[id];
-  if (!price || !pack || ownsPack(id)) return;
+  const name = shopItemName(id);
+  if (!price || ownsPack(id)) return;
   if ((myCoins.n || 0) < price) return toast(`🪙 ${price - (myCoins.n || 0)}코인이 더 필요해요`);
-  if (!confirm(`${pack.name} 이모티콘을 ${price}코인에 살까요?\n내 코인: ${myCoins.n} → ${myCoins.n - price}`)) return;
+  if (!confirm(`${name}을(를) ${price}코인에 살까요?\n내 코인: ${myCoins.n} → ${myCoins.n - price}`)) return;
   btn.disabled = true;
   try {
     const ref = coinRef(myPhone);
     const snap = await getDoc(ref);
     if (!snap.exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
     await updateDoc(ref, { n: increment(-price), ["packs." + id]: true });
-    toast(`🎉 ${pack.name} 이모티콘을 샀어요!`);
+    toast(`🎉 ${name}을(를) 샀어요!`);
     confetti();
   } catch (err) {
     console.warn(err);
@@ -1378,7 +1429,26 @@ async function buyPack(id, btn) {
   }
   btn.disabled = false;
 }
-
+// 테두리 끼기 / 빼기 (프로필에 저장돼서 친구들에게도 보임)
+async function setFrame(id) {
+  if (!myPhone) return;
+  if (id && !ownsPack("f_" + id)) return;
+  try {
+    await updateDoc(doc(db, "users", myPhone), { frame: id || "" });
+    toast(id ? "✨ 테두리를 꼈어요" : "테두리를 뺐어요");
+  } catch (err) {
+    console.warn(err);
+    toast("바꾸지 못했어요 (Firestore 규칙 확인)");
+  }
+}
+function buyButton(id) {
+  const price = PACK_PRICE[id];
+  const b = el("button", "btn", (myCoins.n || 0) >= price ? "사기" : `${price - (myCoins.n || 0)}코인 부족`);
+  b.type = "button";
+  b.disabled = (myCoins.n || 0) < price;
+  b.addEventListener("click", () => buyPack(id, b));
+  return b;
+}
 function renderShop() {
   const box = $("coin-box");
   box.replaceChildren(el("div", "big", "🪙 " + (myCoins.n || 0)), el("div", "sub", "내 온코인"));
@@ -1390,33 +1460,86 @@ function renderShop() {
     b.addEventListener("click", () => checkIn(b));
     box.append(b);
   } else {
-    box.append(el("div", "streak", `🔥 연속 ${myCoins.streak || 0}일 · 다음 출석 ${waitText()}`));
+    box.append(el("div", "streak", `🔥 연속 ${myCoins.streak || 0}일 · 오늘 출석 끝! 내일 또 와요 (${waitText()})`));
   }
 
   const list = $("shop-list");
-  const rows = [el("p", "oc-help", "출석은 하루 한 번! 3일마다 +2, 7일마다 +5, 30일마다 +20코인을 더 줘요.")];
-  for (const [id, pack] of Object.entries(EMOTICONS)) {
-    if (!pack.gift || !PACK_PRICE[id]) continue;
-    const item = el("div", "shop-item");
+  const rows = [el("p", "oc-help", "출석은 하루에 한 번! 3일마다 +2, 🎁 일주일마다 +15, 🎁 30일마다 +50코인을 더 줘요. 하루라도 빠지면 연속은 1일부터 다시 시작하고, 빠뜨린 날 코인은 나중에 못 받아요.")];
+  rows.push(el("h4", "shop-h", "💰 코인 모으는 법"));
+  const earn = el("div", "earn-list");
+  const line = (done, text, amt, note) => {
+    const r = el("div", "earn" + (done ? " done" : ""));
+    const t = el("span", "t");
+    t.append((done ? "✅ " : "") + text, el("small", "", note));
+    r.append(t, el("span", "a", done ? "받음" : "🪙 +" + amt));
+    return r;
+  };
+  earn.append(line(false, "친구를 온챗에 데려오기", INVITE_COIN, "여러 번 받을 수 있어요 · 친구가 아래 칸에 내 닉네임을 쓰면 들어와요"));
+  earn.append(line(invitedAlready(), "나를 데려온 친구 쓰기", INVITE_COIN, "한 번만 · 둘 다 받아요"));
+  for (const [k, [label, amt]] of Object.entries(FIRST)) earn.append(line(gotFirst(k), label, amt, "한 번만"));
+  if (!invitedAlready()) {
+    const b = el("button", "btn sm", "🎁 초대한 친구 쓰기");
+    b.type = "button";
+    b.addEventListener("click", openInvite);
+    earn.append(b);
+  }
+  rows.push(earn, el("h4", "shop-h", "😀 이모티콘"));
+  // 특별 묶음을 맨 위로
+  const packs = Object.entries(EMOTICONS).filter(([id, p]) => p.gift && PACK_PRICE[id]);
+  packs.sort((a, b) => (SPECIAL[b[0]] ? 1 : 0) - (SPECIAL[a[0]] ? 1 : 0));
+  for (const [id, pack] of packs) {
+    const item = el("div", "shop-item" + (SPECIAL[id] ? " special" : ""));
     const head = el("div", "head");
-    head.append(el("span", "nm", pack.name), el("span", "price", "🪙 " + PACK_PRICE[id]));
+    head.append(el("span", "nm", pack.name));
+    if (SPECIAL[id]) head.append(el("span", "tag", SPECIAL[id]));
+    head.append(el("span", "price", "🪙 " + PACK_PRICE[id]));
     const strip = el("div", "strip");
     strip.replaceChildren(...Object.keys(pack.items).slice(0, 4).map((k) => emoticonImg(id + "/" + k)));
     item.append(head, strip);
     if (ownsPack(id)) {
       item.append(el("div", "have", creatorMode ? "제작자는 다 쓸 수 있어요 ✓" : "이미 가지고 있어요 ✓"));
     } else {
-      const b = el("button", "btn", (myCoins.n || 0) >= PACK_PRICE[id] ? "사기" : `${PACK_PRICE[id] - (myCoins.n || 0)}코인 부족`);
-      b.type = "button";
-      b.disabled = (myCoins.n || 0) < PACK_PRICE[id];
-      b.addEventListener("click", () => buyPack(id, b));
-      item.append(b);
+      item.append(buyButton(id));
     }
     rows.push(item);
   }
+
+  // 프로필 테두리: 사면 "끼기", 낀 것은 "빼기"
+  rows.push(el("h4", "shop-h", "✨ 프로필 테두리"), el("p", "oc-help", "내 프로필 사진에 테두리가 생겨요. 친구들에게도 보여요."));
+  const grid = el("div", "shop-grid");
+  const mine = (me && me.frame) || "";
+  for (const [id, name, price] of FRAMES) {
+    const cell = el("div", "shop-cell");
+    const av = makeAvatar({ ...(me || { nickname: "나" }), frame: id });
+    cell.append(av, el("div", "nm", name));
+    if (ownsPack("f_" + id)) {
+      const b = el("button", "btn sm" + (mine === id ? " ghost" : ""), mine === id ? "빼기" : "끼기");
+      b.type = "button";
+      b.addEventListener("click", () => setFrame(mine === id ? "" : id));
+      cell.append(b);
+    } else {
+      cell.append(el("div", "price", "🪙 " + price), buyButton("f_" + id));
+    }
+    grid.append(cell);
+  }
+  rows.push(grid);
+
+  // 채팅방 배경: 사면 채팅방 메뉴 → 배경에서 고름
+  rows.push(el("h4", "shop-h", "🎨 채팅방 배경"), el("p", "oc-help", "산 배경은 채팅방 메뉴 → 배경에서 고를 수 있어요. 나에게만 보여요."));
+  const grid2 = el("div", "shop-grid");
+  for (const [id, name, css, price, white] of SHOP_BGS) {
+    const cell = el("div", "shop-cell");
+    const tile = el("div", "bg-tile", "안녕!");
+    tile.style.background = css;
+    if (white) tile.style.color = "#fff";
+    cell.append(tile, el("div", "nm", name));
+    if (ownsPack(id)) cell.append(el("div", "have", "가짐 ✓"));
+    else cell.append(el("div", "price", "🪙 " + price), buyButton(id));
+    grid2.append(cell);
+  }
+  rows.push(grid2);
   list.replaceChildren(...rows);
 }
-$("shop-row").addEventListener("click", () => { renderShop(); openModal("shop-modal"); });
 setInterval(() => { if (myPhone) paintCoin(); }, 60000); // "다음 출석 ○시간 뒤" 글씨를 1분마다 새로
 
 /* 친구에게 코인 선물 (내 코인이 그만큼 깎여요) */
@@ -1529,6 +1652,238 @@ $("coin-give-form").addEventListener("submit", async (e) => {
   }
 });
 
+/* ================= 이용약관 · 개인정보처리방침 ================= */
+// 글만 고치면 돼요. [제목, 내용] 묶음. 바꾸면 LEGAL_DATE 도 같이 바꾸기
+const LEGAL_DATE = "2026년 12월 13일";
+const LEGAL = {
+  terms: {
+    title: "📜 이용약관",
+    parts: [
+      ["1. 온챗은 어떤 앱인가요", "온챗(OnChat)은 개인이 만들어 무료로 운영하는 채팅 앱이에요. 회사가 만든 서비스가 아니라서, 큰 회사 앱만큼 안정적이지 않을 수 있어요."],
+      ["2. 가입", "이메일, 비밀번호, 전화번호, 닉네임으로 가입해요. 다른 사람의 전화번호나 이름으로 가입하면 안 돼요. 만 14세 미만은 보호자(부모님)의 허락을 받고 써 주세요."],
+      ["3. 하면 안 되는 것", "• 욕설, 괴롭힘, 따돌림, 협박\n• 다른 사람인 척하기\n• 음란하거나 폭력적인 사진·글 올리기\n• 광고·도배\n• 다른 사람의 개인정보를 허락 없이 올리기\n• 앱을 망가뜨리거나 규칙을 속이려는 행동\n• 법을 어기는 모든 행동"],
+      ["4. 신고와 정지", "나쁜 행동을 보면 신고할 수 있어요. 운영자는 신고를 확인하고, 약관을 어긴 사람을 일정 기간 또는 계속 정지시킬 수 있어요. 정지된 사람은 온챗 공식 채팅으로 문의할 수 있어요."],
+      ["5. 내가 올린 글과 사진", "메시지, 사진, 게시물의 책임은 올린 사람에게 있어요. 약관을 어긴 내용은 운영자가 지울 수 있어요."],
+      ["6. 온코인과 이모티콘", "온코인은 출석 등으로 받는 앱 안의 점수예요. 진짜 돈이 아니고, 돈으로 사거나 돈으로 바꿀 수 없어요. 환불도 없어요. 오류나 부정한 방법으로 얻은 코인은 운영자가 되돌릴 수 있고, 가격과 받는 방법은 바뀔 수 있어요."],
+      ["7. 서비스가 바뀌거나 멈출 수 있어요", "무료 서버를 쓰기 때문에 앱이 느려지거나 잠시 멈출 수 있고, 기능이 바뀌거나 서비스가 끝날 수 있어요. 드물게 메시지나 사진이 사라질 수도 있으니 중요한 것은 따로 보관해 주세요. 오래된 사진은 자동으로 지워질 수 있어요."],
+      ["8. 책임", "운영자는 앱을 안전하게 만들려고 노력하지만, 무료로 제공하는 앱이라 사용 중 생긴 손해를 책임지기 어려워요. 사용자끼리 생긴 문제는 당사자끼리 해결해야 해요."],
+      ["9. 탈퇴", "설정에서 언제든 탈퇴할 수 있어요. 탈퇴하면 되돌릴 수 없어요."],
+      ["10. 약관이 바뀌면", "약관이 바뀌면 온챗 공지로 알려드려요. 바뀐 뒤에도 계속 쓰면 동의한 것으로 봐요."],
+      ["문의", "설정 → 온챗(공식) 채팅으로 보내 주세요."],
+    ],
+  },
+  privacy: {
+    title: "🔒 개인정보처리방침",
+    parts: [
+      ["1. 모으는 정보", "• 가입할 때: 이메일, 비밀번호, 전화번호, 닉네임\n• 내가 넣으면: 프로필 사진, 배경, 상태 메시지, 생일(월·일)\n• 쓰는 동안: 친구 목록, 차단 목록, 메시지·사진·음성·투표, 게시물·댓글·공감, 신고 내용, 온코인과 출석 기록, 접속 상태(접속 중인지, 마지막 접속 시각)\n• 알림을 켜면: 그 기기로 알림을 보내기 위한 주소\n• 하루에 메시지가 몇 개 오갔는지 같은 숫자 통계\n\n위치 정보와 폰 주소록은 모으지 않아요."],
+      ["2. 왜 모으나요", "로그인, 친구 찾기, 대화 전달, 알림 보내기, 신고 처리와 나쁜 사용 막기, 오류 고치기에만 써요. 광고에 쓰지 않고, 다른 곳에 팔지 않아요."],
+      ["3. 어디에 보관하나요", "• 계정·프로필·메시지: Google Firebase (구글의 서버)\n• 알림용 기기 주소: Cloudflare (알림 서버)\n• 앱 파일: GitHub Pages\n\n이 회사들의 서버는 한국 밖에 있을 수 있어요. 비밀번호는 구글이 암호화해서 보관하고 운영자는 볼 수 없어요."],
+      ["4. 누가 볼 수 있나요", "프로필(닉네임, 사진, 상태 메시지, 생일)은 다른 사용자에게 보여요. 메시지는 그 채팅방에 있는 사람들이 봐요. 게시물은 내가 고른 공개 범위대로 보여요.\n메시지는 서버에 저장되고, 보내는 사람과 받는 사람만 풀 수 있는 방식(종단간 암호화)은 아니에요. 운영자는 신고를 처리하거나 오류를 고칠 때 필요한 만큼만 확인해요."],
+      ["5. 언제까지 보관하나요", "탈퇴하면 프로필, 계정 연결, 친구·차단 목록, 내 게시물, 온코인 기록을 지워요. 이미 보낸 메시지는 대화 상대의 채팅방에 남아요. 신고·정지 기록과 온챗에 보낸 문의는 같은 문제가 되풀이되지 않도록 남을 수 있어요."],
+      ["6. 내 정보 고치기·지우기", "프로필은 프로필 편집에서 고칠 수 있고, 설정에서 탈퇴하면 위 5번대로 지워져요. 그 밖의 요청은 온챗(공식) 채팅으로 보내 주세요."],
+      ["7. 어린이", "만 14세 미만은 보호자(부모님)의 허락을 받고 가입해 주세요. 보호자가 아이의 정보를 지워 달라고 하면 지워 드려요."],
+      ["8. 방침이 바뀌면", "바뀌면 온챗 공지로 알려드려요."],
+      ["문의", "설정 → 온챗(공식) 채팅으로 보내 주세요."],
+    ],
+  },
+};
+function openLegal(kind) {
+  const doc0 = LEGAL[kind];
+  if (!doc0) return;
+  $("legal-title").textContent = doc0.title;
+  const body = $("legal-body");
+  body.replaceChildren(el("p", "legal-date", "시행일: " + LEGAL_DATE));
+  for (const [h, t] of doc0.parts) body.append(el("h4", "", h), el("p", "", t));
+  body.scrollTop = 0;
+  openModal("legal-modal");
+}
+$("terms-row").addEventListener("click", () => openLegal("terms"));
+$("privacy-row").addEventListener("click", () => openLegal("privacy"));
+$("welcome-terms").addEventListener("click", () => openLegal("terms"));
+$("welcome-privacy").addEventListener("click", () => openLegal("privacy"));
+
+/* ================= 모든 대화에서 찾기 ================= */
+// 방 하나하나를 서버에서 읽어와야 해서 (무료 사용량을 아끼려고) 버튼을 눌렀을 때만 찾아요
+const AS_ROOMS = 20;        // 최근 대화 20개 방까지
+const AS_MSGS = 250;        // 방마다 최근 250개까지
+const asCache = new Map();  // 방 id → { at, msgs }  5분 동안 다시 안 읽음
+let asBusy = false;
+
+function asText(m) {
+  if (m.deleted || m.type === "system" || m.type === "image" || m.type === "voice" || m.type === "emoticon") return "";
+  if (m.type === "poll") return [(m.poll || {}).q, ...(((m.poll || {}).opts) || [])].filter(Boolean).join(" ");
+  return String(m.text || "");
+}
+async function asRoomMsgs(room) {
+  const c = asCache.get(room.id);
+  if (c && Date.now() - c.at < 300000) return c.msgs;
+  const snap = await getDocs(messagesQuery(room.id, myJoinOf(room), limitToLast(AS_MSGS)));
+  const msgs = toMessages(snap);
+  asCache.set(room.id, { at: Date.now(), msgs });
+  return msgs;
+}
+function asCut(text, word) {
+  const i = text.toLowerCase().indexOf(word.toLowerCase());
+  if (i < 0) return [text.slice(0, 60), "", ""];
+  const from = Math.max(0, i - 16);
+  const end = i + word.length;
+  return [(from ? "…" : "") + text.slice(from, i), text.slice(i, end), text.slice(end, end + 40) + (text.length > end + 40 ? "…" : "")];
+}
+function renderAllSearch() {
+  const q = $("room-search").value.trim();
+  const btn = $("all-search-btn");
+  btn.classList.toggle("hidden", q.length < 1);
+  if (q) btn.textContent = `💬 모든 대화에서 "${q.length > 12 ? q.slice(0, 12) + "…" : q}" 찾기`;
+}
+$("room-search").addEventListener("input", renderAllSearch);
+$("all-search-btn").addEventListener("click", () => runAllSearch($("room-search").value.trim()));
+
+async function runAllSearch(word) {
+  if (!word || asBusy) return;
+  asBusy = true;
+  const box = $("all-search-list");
+  $("all-search-title").textContent = `"${word}" 찾는 중...`;
+  box.replaceChildren(el("p", "oc-help", "대화를 읽어오는 중이에요. 처음엔 조금 걸려요."));
+  openModal("all-search-modal");
+  const low = word.toLowerCase();
+  const hits = [];
+  const targets = [...rooms].sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0)).slice(0, AS_ROOMS);
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const room = targets[i];
+      $("all-search-title").textContent = `"${word}" 찾는 중... (${i + 1}/${targets.length})`;
+      let msgs = [];
+      try { msgs = await asRoomMsgs(room); } catch (err) { console.warn(room.id, err); continue; }
+      for (const m of msgs) {
+        if (m.hiddenFor && m.hiddenFor.includes(myPhone)) continue;
+        const t = asText(m);
+        if (t && t.toLowerCase().includes(low)) hits.push({ ...m, roomId: room.id, title: roomTitle(room) });
+      }
+    }
+    hits.sort((a, b) => b.clientAt - a.clientAt);
+    $("all-search-title").textContent = hits.length ? `"${word}" · ${hits.length}개 찾았어요` : `"${word}"`;
+    if (!hits.length) {
+      box.replaceChildren(el("p", "oc-help", `'${word}' 가 들어간 대화를 못 찾았어요.\n최근 대화 ${AS_ROOMS}개 방, 방마다 ${AS_MSGS}개까지만 찾아요.`));
+      return;
+    }
+    box.replaceChildren(...hits.slice(0, 200).map((h) => {
+      const row = el("button", "as-hit");
+      row.type = "button";
+      const top = el("div", "top");
+      top.append(el("span", "room", h.title), el("span", "when", formatDay(h.clientAt)));
+      const [a, b, c] = asCut(asText(h), word);
+      const line = el("div", "line");
+      line.append(el("span", "who", (h.sender === myPhone ? "나" : nameOf(h.sender)) + ": "), a, el("mark", "", b), c);
+      row.append(top, line);
+      row.addEventListener("click", () => asOpen(h));
+      return row;
+    }));
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "찾지 못했어요. 잠시 뒤 다시 해 주세요."));
+  } finally {
+    asBusy = false;
+  }
+}
+// 결과를 누르면 그 방을 열고, 예전 대화를 불러오면서 그 메시지까지 찾아가요
+async function asOpen(h) {
+  closeModal("all-search-modal");
+  openRoom(h.roomId);
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    if (!currentRoom || currentRoom.id !== h.roomId) return;
+    const row = [...$("msg-list").querySelectorAll(".msg")].find((r) => r.dataset.id === h.id || (r.dataset.ids || "").split(",").includes(h.id));
+    if (row) return jumpToMessage(h.id);
+    if (!currentRoom.loaded) continue;
+    if (!hasMore) break;
+    if (!loadingOlder) { if (i === 1) toast("예전 대화를 불러오는 중..."); await loadOlder(); }
+  }
+  toast("그 대화를 화면에서 찾지 못했어요");
+}
+
+/* ---------- 코인 모으는 방법 (처음 보너스 · 친구 초대) ---------- */
+// 처음 한 번만 주는 보너스. 규칙 파일에도 같은 금액이 있어요
+const FIRST = { photo: ["프로필 사진 넣기", 3], bday: ["생일 등록하기", 2], post: ["첫 게시물 올리기", 3] };
+const INVITE_COIN = 10;
+let firstBusy = false;
+function gotFirst(k) { return !!(myCoins.first && myCoins.first[k]); }
+async function claimFirst(k) {
+  if (!myPhone || !FIRST[k] || gotFirst(k) || firstBusy) return;
+  firstBusy = true;
+  try {
+    const ref = coinRef(myPhone);
+    if (!(await getDoc(ref)).exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    await updateDoc(ref, { n: increment(FIRST[k][1]), ["first." + k]: true });
+    toast(`🎉 ${FIRST[k][0]} 보너스 🪙 +${FIRST[k][1]}`);
+    confetti();
+  } catch (err) { console.warn(err); }
+  firstBusy = false;
+}
+// 조건을 채웠으면 알아서 줌 (프로필 사진 · 생일)
+function checkFirstBonus() {
+  if (!myPhone || !me || !myCoins.loaded) return;
+  if (!gotFirst("photo") && safeImage(me.photo)) return void claimFirst("photo");
+  if (!gotFirst("bday") && bdayValid(me.birthday)) return void claimFirst("bday");
+}
+
+/* 나를 데려온 친구 쓰기: 둘 다 10코인 (한 번만) */
+function invitedAlready() { return !!(myCoins.inviter); }
+function openInvite() {
+  if (invitedAlready()) return toast("이미 초대한 친구를 썼어요");
+  $("invite-nick").value = "";
+  $("invite-results").replaceChildren();
+  openModal("invite-modal");
+  setTimeout(() => $("invite-nick").focus(), 80);
+}
+$("invite-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nick = $("invite-nick").value.trim();
+  const box = $("invite-results");
+  if (!nick) return $("invite-nick").focus();
+  box.replaceChildren(el("p", "oc-help", "찾는 중..."));
+  try {
+    const snap = await getDocs(query(collection(db, "users"), where("nickname", "==", nick), limit(20)));
+    const found = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter((u) => u.uid && u.phone !== myPhone);
+    if (!found.length) {
+      box.replaceChildren(el("p", "oc-help", `'${nick}' 닉네임을 쓰는 사람이 없어요. (띄어쓰기까지 똑같이)`));
+      return;
+    }
+    box.replaceChildren(...found.map((u) => {
+      const row = el("div", "pick-row");
+      const name = el("div", "name");
+      name.append(u.nickname, el("div", "note", formatPhone(u.phone)));
+      const b = el("button", "btn sm", "이 친구예요");
+      b.type = "button";
+      b.addEventListener("click", () => useInvite(u, b));
+      row.append(makeAvatar(u), name, b);
+      return row;
+    }));
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "찾지 못했어요. Firestore 규칙을 확인해 주세요."));
+  }
+});
+async function useInvite(u, btn) {
+  if (!myPhone || invitedAlready() || u.phone === myPhone) return;
+  if (!confirm(`${u.nickname}님이 나를 온챗에 데려왔나요?\n맞으면 둘 다 ${INVITE_COIN}코인을 받아요. 한 번만 쓸 수 있어요.`)) return;
+  btn.disabled = true;
+  try {
+    const mine = coinRef(myPhone);
+    if (!(await getDoc(mine)).exists()) await setDoc(mine, { n: 0, streak: 0, packs: {} });
+    const batch = writeBatch(db);
+    batch.update(mine, { n: increment(INVITE_COIN), inviter: u.phone });
+    batch.set(coinRef(u.phone), { n: increment(INVITE_COIN), thanks: { from: myPhone, at: serverTimestamp() } }, { merge: true });
+    await batch.commit();
+    closeModal("invite-modal");
+    toast(`🎉 ${u.nickname}님과 함께 🪙 +${INVITE_COIN}코인!`);
+    confetti();
+  } catch (err) {
+    console.warn(err);
+    toast("쓰지 못했어요 (이미 썼거나 Firestore 규칙 확인)");
+  }
+  btn.disabled = false;
+}
+
 /* ---------- 가입자 목록 (제작자) ---------- */
 let membersAll = [];
 function tsMillis(t) {
@@ -1610,7 +1965,8 @@ $("delete-acc-form").addEventListener("submit", async (e) => {
       } catch (err) { console.warn("방 나가기 실패", room.id, err); }
     }
     // 3) 친구 / 차단 / 받은 공감 지우기
-    for (const sub of ["friends", "blocked", "likes", "visits"]) {
+    await deleteDoc(coinRef(phone)).catch(() => {}); // 온코인 기록
+    for (const sub of ["friends", "blocked", "likes", "visits", "posts"]) {
       try {
         const snap = await getDocs(collection(db, "users", phone, sub));
         for (const d of snap.docs) await deleteDoc(d.ref).catch(() => {});
@@ -2606,7 +2962,7 @@ function roomBgAll() { try { return JSON.parse(localStorage.getItem(roomBgKey())
 function roomBgCss(v) {
   if (!v) return "";
   if (v.startsWith("data:image/jpeg;base64,") && safeImage(v)) return `url("${v}") center/cover`;
-  const p = ROOM_BGS.find((x) => x[0] === v);
+  const p = ROOM_BGS.find((x) => x[0] === v) || SHOP_BGS.find((x) => x[0] === v);
   return p ? p[2] : "";
 }
 function applyRoomBg() {
@@ -2638,7 +2994,25 @@ function renderRoomBgs() {
   photo.type = "button";
   if (cur.startsWith("data:")) { photo.style.background = roomBgCss(cur); photo.style.color = "#fff"; }
   photo.addEventListener("click", () => $("room-bg-input").click());
-  $("room-bgs").replaceChildren(...btns, photo);
+  // 온코인으로 사는 배경: 가진 것은 바로 고르고, 없는 것은 🔒 가격
+  const shopBtns = SHOP_BGS.map(([id, name, css, price, white]) => {
+    const have = ownsPack(id);
+    const b = el("button", cur === id ? "on" : "", have ? name : `🔒 ${name}\n🪙 ${price}`);
+    b.type = "button";
+    b.style.background = css;
+    b.style.whiteSpace = "pre-line";
+    if (white) b.style.color = "#fff";
+    b.addEventListener("click", () => {
+      if (have) return setRoomBg(id);
+      closeModal("bg-modal");
+      closeModal("room-menu");
+      $("chat-back").click();
+      showTab("shop");
+      toast("상점에서 살 수 있어요 🪙");
+    });
+    return b;
+  });
+  $("room-bgs").replaceChildren(...btns, photo, ...shopBtns);
 }
 $("menu-bg").addEventListener("click", () => { if (!currentRoom) return; closeModal("room-menu"); renderRoomBgs(); openModal("bg-modal"); });
 $("room-bg-input").addEventListener("change", async (e) => {
@@ -2869,6 +3243,7 @@ async function createPost({ text = "", imgs = [], vis = "friends", kind = "post"
   };
   const id = newPostId(at);
   await setDoc(postRef(myPhone, id), data);
+  setTimeout(() => claimFirst("post"), 600);   // 첫 게시물 보너스
   return { id, owner: myPhone, ...data };
 }
 
@@ -3457,10 +3832,11 @@ function showTab(name) {
   document.querySelectorAll(".tabbar button").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === name);
   });
-  for (const tab of ["friends", "chats", "posts", "settings"]) {
+  for (const tab of ["friends", "chats", "posts", "shop", "settings"]) {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
   }
   if (name === "posts") { loadFeed(false); setTimeout(markFeedSeen, 1200); }
+  if (name === "shop") renderShop();
 }
 
 /* ================= 팝업 열고 닫기 ================= */

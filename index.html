@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261212b">
+  <link rel="stylesheet" href="css/style.css?b=20261213e">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -56,6 +56,7 @@
           <div class="welcome-actions">
             <button id="go-signup" class="btn" type="button">새 프로필 만들기</button>
             <button id="go-login" class="btn ghost" type="button">기존 프로필로 로그인</button>
+            <p class="welcome-legal">가입하면 <button id="welcome-terms" type="button">이용약관</button>과 <button id="welcome-privacy" type="button">개인정보처리방침</button>에 동의하는 것으로 봐요.</p>
           </div>
         </div>
 
@@ -136,12 +137,22 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12c0 4.4-4 8-9 8-1.4 0-2.7-.3-3.9-.8L3 20l1.1-3.9C3.4 14.9 3 13.5 3 12c0-4.4 4-8 9-8s9 3.6 9 8z"/><path d="M12 9v6M9 12h6"/></svg>
           </button>
         </header>
-        <div class="search-box"><input id="room-search" class="search-input" type="search" placeholder="채팅방 이름, 메시지 검색" autocomplete="off"></div>
+        <div class="search-box"><input id="room-search" class="search-input" type="search" placeholder="채팅방 이름, 마지막 메시지 검색" autocomplete="off"></div>
+        <button id="all-search-btn" class="all-search hidden" type="button"></button>
         <div id="oc-row" class="room-row oc-row hidden"></div>
         <div id="room-list"></div>
       </div>
 
-      <!-- 설정 탭 -->
+      <!-- 상점 탭 -->
+      <div id="tab-shop" class="tab-page hidden">
+        <header class="topbar">
+          <h2>상점</h2>
+        </header>
+        <div id="coin-box" class="coin-box"></div>
+        <div id="shop-list" class="shop-list"></div>
+      </div>
+
+      <!-- 소식 탭 -->
       <div id="tab-posts" class="tab-page hidden">
         <header class="topbar">
           <h2>소식</h2>
@@ -233,9 +244,6 @@
           </button>
         </div>
         <div class="section-title">온챗</div>
-        <button id="shop-row" class="setting-row">
-          <span>🛍️ 이모티콘 상점<small class="setting-sub" id="shop-sub">출석하고 온코인 모아서 이모티콘 사기</small></span> <span id="shop-coin" class="setting-value">🪙 0</span>
-        </button>
         <button id="news-row" class="setting-row">
           <span>📰 업데이트 소식<small class="setting-sub">이번 버전에서 바뀐 것</small></span> <span class="setting-value">›</span>
         </button>
@@ -246,6 +254,8 @@
         <button id="pw-row" class="setting-row">
           <span><span id="pw-row-title">비밀번호 변경</span><small class="setting-sub" id="pw-row-sub">로그인할 때 쓰는 비밀번호</small></span> <span class="setting-value">›</span>
         </button>
+        <button id="terms-row" class="setting-row">📜 이용약관 <span class="setting-value">›</span></button>
+        <button id="privacy-row" class="setting-row">🔒 개인정보처리방침 <span class="setting-value">›</span></button>
         <button id="logout-btn" class="setting-row danger">로그아웃</button>
         <button id="delete-acc-btn" class="setting-row danger">회원 탈퇴 (프로필 삭제)</button>
         <p id="app-version" class="app-version"></p>
@@ -266,6 +276,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l4.5-4.5 3 3L15 12l5 5"/></svg>
           소식
           <span id="posts-tab-badge" class="tab-badge hidden"></span>
+        </button>
+        <button data-tab="shop">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16l-1.2 11a2 2 0 0 1-2 1.8H7.2a2 2 0 0 1-2-1.8z"/><path d="M8.5 8V6a3.5 3.5 0 0 1 7 0v2"/></svg>
+          상점
+          <span id="shop-tab-badge" class="tab-badge hidden"></span>
         </button>
         <button data-tab="settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -344,6 +359,7 @@
           <button class="emo-tab" data-pack="mungge" type="button">뭉게</button>
           <button id="emo-tab-yagu" class="emo-tab hidden" data-pack="yagu" type="button">⚾ 볼리</button>
           <button id="emo-tab-xmas" class="emo-tab hidden" data-pack="xmas" type="button">⛄ 눈송이</button>
+          <button id="emo-tab-soccer" class="emo-tab hidden" data-pack="soccer" type="button">⚽ 슛돌이</button>
           <button class="emo-tab" data-pack="emoji" type="button">😀 이모지</button>
         </div>
         <div id="emo-grid" class="emo-grid"></div>
@@ -646,18 +662,6 @@
       </div>
     </div>
 
-    <!-- ========== 이모티콘 상점 (온코인) ========== -->
-    <div id="shop-modal" class="overlay hidden">
-      <div class="sheet tall">
-        <div class="sheet-head">
-          <h3>🛍️ 이모티콘 상점</h3>
-          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        </div>
-        <div id="coin-box" class="coin-box"></div>
-        <div id="shop-list" class="shop-list"></div>
-      </div>
-    </div>
-
     <!-- ========== 코인 선물 ========== -->
     <div id="coin-gift-modal" class="overlay hidden">
       <div class="sheet scroll">
@@ -692,6 +696,47 @@
             <button class="btn sm" type="submit">찾기</button>
           </div>
           <div id="coin-give-results" class="pick-list"></div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ========== 이용약관 · 개인정보처리방침 ========== -->
+    <div id="legal-modal" class="overlay hidden">
+      <div class="sheet tall">
+        <div class="sheet-head">
+          <h3 id="legal-title"></h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="legal-body" class="legal-body"></div>
+      </div>
+    </div>
+
+    <!-- ========== 모든 대화에서 찾기 ========== -->
+    <div id="all-search-modal" class="overlay hidden">
+      <div class="sheet tall">
+        <div class="sheet-head">
+          <h3 id="all-search-title"></h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="all-search-list" class="as-list"></div>
+      </div>
+    </div>
+
+    <!-- ========== 초대한 친구 쓰기 ========== -->
+    <div id="invite-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>🎁 초대한 친구 쓰기</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="oc-help">나를 온챗에 데려온 친구의 닉네임을 쓰면 <b>둘 다 10코인</b>을 받아요. 한 번만 쓸 수 있고, 되돌릴 수 없어요.</p>
+        <form id="invite-form" class="form">
+          <label class="field-label" for="invite-nick">친구 닉네임</label>
+          <div class="oc-find">
+            <input id="invite-nick" class="input" type="text" maxlength="12" placeholder="친구 닉네임 입력" autocomplete="off">
+            <button class="btn sm" type="submit">찾기</button>
+          </div>
+          <div id="invite-results" class="pick-list"></div>
         </form>
       </div>
     </div>
@@ -1048,6 +1093,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261212b"></script>
+  <script type="module" src="js/app.js?b=20261213e"></script>
 </body>
 </html>
