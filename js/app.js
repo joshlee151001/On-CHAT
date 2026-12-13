@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261213e";
+import { EMOTICONS } from "./emoticons.js?b=20261213f";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -2957,8 +2957,12 @@ const ROOM_BGS = [
   ["grid", "모눈", "linear-gradient(#E3E8EF 1px,transparent 1px) 0 0/20px 20px,linear-gradient(90deg,#E3E8EF 1px,transparent 1px) 0 0/20px 20px,#FAFCFF"],
   ["cherry", "벚꽃", "linear-gradient(180deg,#FFD6E5,#FFF2F7)"],
 ];
-function roomBgKey() { return "onchat-roombg-" + myPhone; }
-function roomBgAll() { try { return JSON.parse(localStorage.getItem(roomBgKey()) || "{}") || {}; } catch (e) { return {}; } }
+// 배경은 rooms/{방}.bg 에 저장해서 그 방 사람 모두에게 똑같이 보여요
+function roomBgNow() {
+  if (!currentRoom) return "";
+  const live = allRooms.find((r) => r.id === currentRoom.id);
+  return (live && live.bg) || currentRoom.bg || "";
+}
 function roomBgCss(v) {
   if (!v) return "";
   if (v.startsWith("data:image/jpeg;base64,") && safeImage(v)) return `url("${v}") center/cover`;
@@ -2967,21 +2971,28 @@ function roomBgCss(v) {
 }
 function applyRoomBg() {
   const list = $("msg-list");
-  const v = currentRoom ? roomBgAll()[currentRoom.id] || "" : "";
+  const v = roomBgNow();
   const css = roomBgCss(v);
   list.style.background = css;
   list.classList.toggle("has-bg", !!css);
 }
-function setRoomBg(v) {
+async function setRoomBg(v) {
   if (!currentRoom) return;
-  const all = roomBgAll();
-  if (v) all[currentRoom.id] = v; else delete all[currentRoom.id];
-  try { localStorage.setItem(roomBgKey(), JSON.stringify(all)); } catch (e) { return toast("저장 공간이 부족해요. 사진을 더 작게 해 주세요"); }
+  const room = currentRoom;
+  room.bg = v;                      // 내 화면엔 바로
+  const live = allRooms.find((r) => r.id === room.id);
+  if (live) live.bg = v;
   applyRoomBg();
   renderRoomBgs();
+  try {
+    await updateDoc(doc(db, "rooms", room.id), { bg: v });
+  } catch (err) {
+    console.warn(err);
+    toast("배경을 바꾸지 못했어요 (Firestore 규칙 확인)");
+  }
 }
 function renderRoomBgs() {
-  const cur = currentRoom ? roomBgAll()[currentRoom.id] || "" : "";
+  const cur = roomBgNow();
   const btns = ROOM_BGS.map(([id, name, css]) => {
     const b = el("button", cur === id ? "on" : "", name);
     b.type = "button";
@@ -3018,7 +3029,7 @@ $("menu-bg").addEventListener("click", () => { if (!currentRoom) return; closeMo
 $("room-bg-input").addEventListener("change", async (e) => {
   const f = e.target.files[0]; e.target.value = "";
   if (!f) return;
-  try { setRoomBg(await compressImage(f, { maxSide: 1080, quality: 0.7, maxBytes: 300000 })); toast("🎨 배경을 바꿨어요"); } catch (err) { toast(err.message || "사진을 못 불러왔어요"); }
+  try { setRoomBg(await compressImage(f, { maxSide: 900, quality: 0.65, maxBytes: 150000 })); toast("🎨 배경을 바꿨어요"); } catch (err) { toast(err.message || "사진을 못 불러왔어요"); }
 });
 
 
@@ -4450,6 +4461,7 @@ function enterMain(phone) {
         .filter((r) => r.lastAt)
         .sort((a, b) => b.lastAt - a.lastAt);
       applyRoomFilter();
+      if (currentRoom) applyRoomBg();   // 상대가 배경을 바꿨을 때
       checkNewMessages();
       hideSplash();
       if (!cleanupScheduled) {
