@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261213f";
+import { EMOTICONS } from "./emoticons.js?b=20261214e";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1476,6 +1476,7 @@ function renderShop() {
   };
   earn.append(line(false, "친구를 온챗에 데려오기", INVITE_COIN, "여러 번 받을 수 있어요 · 친구가 아래 칸에 내 닉네임을 쓰면 들어와요"));
   earn.append(line(invitedAlready(), "나를 데려온 친구 쓰기", INVITE_COIN, "한 번만 · 둘 다 받아요"));
+  earn.append(line(gotFirst("review"), "⭐ 리뷰 쓰기 (별점 + 10글자 이상)", REVIEW_COIN, "한 번만 · 아래 이벤트에서"));
   for (const [k, [label, amt]] of Object.entries(FIRST)) earn.append(line(gotFirst(k), label, amt, "한 번만"));
   if (!invitedAlready()) {
     const b = el("button", "btn sm", "🎁 초대한 친구 쓰기");
@@ -1483,7 +1484,12 @@ function renderShop() {
     b.addEventListener("click", openInvite);
     earn.append(b);
   }
-  rows.push(earn, el("h4", "shop-h", "😀 이모티콘"));
+  rows.push(earn);
+  rows.push(el("h4", "shop-h", "🎉 이벤트"));
+  const evBox = el("div", "event-list");
+  evBox.id = "event-list";
+  rows.push(evBox);
+  rows.push(el("h4", "shop-h", "😀 이모티콘"));
   // 특별 묶음을 맨 위로
   const packs = Object.entries(EMOTICONS).filter(([id, p]) => p.gift && PACK_PRICE[id]);
   packs.sort((a, b) => (SPECIAL[b[0]] ? 1 : 0) - (SPECIAL[a[0]] ? 1 : 0));
@@ -1548,9 +1554,10 @@ function openCoinGift(user) {
   if (!myPhone || !user || !user.phone || user.phone === myPhone) return;
   coinGiftTo = user;
   $("coin-gift-who").textContent = creatorMode
-    ? `${user.nickname}님에게 줘요 · 제작자는 무한대로 줄 수 있고 내 코인은 안 줄어요`
+    ? `${user.nickname}님에게 줘요 · 제작자는 무한대로 줄 수 있어요. 마이너스(예: -50)를 넣으면 뺏어요`
     : `${user.nickname}님에게 보내요 · 내 코인 🪙 ${myCoins.n || 0} (보낸 만큼 내 코인이 줄어요)`;
   $("coin-amount").max = creatorMode ? "1000000" : "50";
+  $("coin-amount").min = creatorMode ? "-1000000" : "1";
   $("coin-amount").value = creatorMode ? "100" : String(Math.max(1, Math.min(5, myCoins.n || 1)));
   $("coin-gift-msg").textContent = "";
   openModal("coin-gift-modal");
@@ -1560,7 +1567,8 @@ $("coin-gift-form").addEventListener("submit", async (e) => {
   const msg = $("coin-gift-msg");
   const amt = Math.floor(Number($("coin-amount").value) || 0);
   if (!coinGiftTo) return;
-  if (amt < 1) return void (msg.textContent = "1코인부터 보낼 수 있어요.");
+  if (creatorMode && amt === 0) return void (msg.textContent = "0은 넣을 수 없어요.");
+  if (!creatorMode && amt < 1) return void (msg.textContent = "1코인부터 보낼 수 있어요.");
   if (creatorMode) {
     msg.textContent = "주는 중...";
     await giveCoins(coinGiftTo, amt, null);
@@ -1654,19 +1662,19 @@ $("coin-give-form").addEventListener("submit", async (e) => {
 
 /* ================= 이용약관 · 개인정보처리방침 ================= */
 // 글만 고치면 돼요. [제목, 내용] 묶음. 바꾸면 LEGAL_DATE 도 같이 바꾸기
-const LEGAL_DATE = "2026년 12월 13일";
+const LEGAL_DATE = "2026년 12월 14일";
 const LEGAL = {
   terms: {
     title: "📜 이용약관",
     parts: [
-      ["1. 온챗은 어떤 앱인가요", "온챗(OnChat)은 개인이 만들어 무료로 운영하는 채팅 앱이에요. 회사가 만든 서비스가 아니라서, 큰 회사 앱만큼 안정적이지 않을 수 있어요."],
-      ["2. 가입", "이메일, 비밀번호, 전화번호, 닉네임으로 가입해요. 다른 사람의 전화번호나 이름으로 가입하면 안 돼요. 만 14세 미만은 보호자(부모님)의 허락을 받고 써 주세요."],
+      ["1. 온챗은 어떤 앱인가요", "온챗(OnChat)은 온챗팀이 만들어 무료로 운영하는 채팅 앱이에요. 무료 서버로 운영해서, 큰 회사 앱만큼 안정적이지 않을 수 있어요."],
+      ["2. 가입", "전화번호, 비밀번호, 닉네임으로 가입해요. 다른 사람의 전화번호나 이름으로 가입하면 안 돼요. 만 14세 미만은 보호자(부모님)의 허락을 받고 써 주세요."],
       ["3. 하면 안 되는 것", "• 욕설, 괴롭힘, 따돌림, 협박\n• 다른 사람인 척하기\n• 음란하거나 폭력적인 사진·글 올리기\n• 광고·도배\n• 다른 사람의 개인정보를 허락 없이 올리기\n• 앱을 망가뜨리거나 규칙을 속이려는 행동\n• 법을 어기는 모든 행동"],
-      ["4. 신고와 정지", "나쁜 행동을 보면 신고할 수 있어요. 운영자는 신고를 확인하고, 약관을 어긴 사람을 일정 기간 또는 계속 정지시킬 수 있어요. 정지된 사람은 온챗 공식 채팅으로 문의할 수 있어요."],
-      ["5. 내가 올린 글과 사진", "메시지, 사진, 게시물의 책임은 올린 사람에게 있어요. 약관을 어긴 내용은 운영자가 지울 수 있어요."],
-      ["6. 온코인과 이모티콘", "온코인은 출석 등으로 받는 앱 안의 점수예요. 진짜 돈이 아니고, 돈으로 사거나 돈으로 바꿀 수 없어요. 환불도 없어요. 오류나 부정한 방법으로 얻은 코인은 운영자가 되돌릴 수 있고, 가격과 받는 방법은 바뀔 수 있어요."],
+      ["4. 신고와 정지", "나쁜 행동을 보면 신고할 수 있어요. 온챗팀는 신고를 확인하고, 약관을 어긴 사람을 일정 기간 또는 계속 정지시킬 수 있어요. 정지된 사람은 온챗 공식 채팅으로 문의할 수 있어요."],
+      ["5. 내가 올린 글과 사진", "메시지, 사진, 게시물의 책임은 올린 사람에게 있어요. 약관을 어긴 내용은 온챗팀가 지울 수 있어요."],
+      ["6. 온코인과 이모티콘", "온코인은 출석 등으로 받는 앱 안의 점수예요. 진짜 돈이 아니고, 돈으로 사거나 돈으로 바꿀 수 없어요. 환불도 없어요. 오류나 부정한 방법으로 얻은 코인은 온챗팀가 되돌릴 수 있고, 가격과 받는 방법은 바뀔 수 있어요."],
       ["7. 서비스가 바뀌거나 멈출 수 있어요", "무료 서버를 쓰기 때문에 앱이 느려지거나 잠시 멈출 수 있고, 기능이 바뀌거나 서비스가 끝날 수 있어요. 드물게 메시지나 사진이 사라질 수도 있으니 중요한 것은 따로 보관해 주세요. 오래된 사진은 자동으로 지워질 수 있어요."],
-      ["8. 책임", "운영자는 앱을 안전하게 만들려고 노력하지만, 무료로 제공하는 앱이라 사용 중 생긴 손해를 책임지기 어려워요. 사용자끼리 생긴 문제는 당사자끼리 해결해야 해요."],
+      ["8. 책임", "온챗팀는 앱을 안전하게 만들려고 노력하지만, 무료로 제공하는 앱이라 사용 중 생긴 손해를 책임지기 어려워요. 사용자끼리 생긴 문제는 당사자끼리 해결해야 해요."],
       ["9. 탈퇴", "설정에서 언제든 탈퇴할 수 있어요. 탈퇴하면 되돌릴 수 없어요."],
       ["10. 약관이 바뀌면", "약관이 바뀌면 온챗 공지로 알려드려요. 바뀐 뒤에도 계속 쓰면 동의한 것으로 봐요."],
       ["문의", "설정 → 온챗(공식) 채팅으로 보내 주세요."],
@@ -1675,10 +1683,10 @@ const LEGAL = {
   privacy: {
     title: "🔒 개인정보처리방침",
     parts: [
-      ["1. 모으는 정보", "• 가입할 때: 이메일, 비밀번호, 전화번호, 닉네임\n• 내가 넣으면: 프로필 사진, 배경, 상태 메시지, 생일(월·일)\n• 쓰는 동안: 친구 목록, 차단 목록, 메시지·사진·음성·투표, 게시물·댓글·공감, 신고 내용, 온코인과 출석 기록, 접속 상태(접속 중인지, 마지막 접속 시각)\n• 알림을 켜면: 그 기기로 알림을 보내기 위한 주소\n• 하루에 메시지가 몇 개 오갔는지 같은 숫자 통계\n\n위치 정보와 폰 주소록은 모으지 않아요."],
+      ["1. 모으는 정보", "• 가입할 때: 전화번호, 비밀번호, 닉네임 (이메일은 받지 않아요. 로그인에 쓰는 계정 주소는 앱이 전화번호로 알아서 만들어요)\n• 내가 넣으면: 프로필 사진, 배경, 상태 메시지, 생일(월·일)\n• 쓰는 동안: 친구 목록, 차단 목록, 메시지·사진·음성·투표, 게시물·댓글·공감, 신고 내용, 온코인과 출석 기록, 접속 상태(접속 중인지, 마지막 접속 시각)\n• 알림을 켜면: 그 기기로 알림을 보내기 위한 주소\n• 하루에 메시지가 몇 개 오갔는지 같은 숫자 통계\n\n위치 정보와 폰 주소록은 모으지 않아요."],
       ["2. 왜 모으나요", "로그인, 친구 찾기, 대화 전달, 알림 보내기, 신고 처리와 나쁜 사용 막기, 오류 고치기에만 써요. 광고에 쓰지 않고, 다른 곳에 팔지 않아요."],
-      ["3. 어디에 보관하나요", "• 계정·프로필·메시지: Google Firebase (구글의 서버)\n• 알림용 기기 주소: Cloudflare (알림 서버)\n• 앱 파일: GitHub Pages\n\n이 회사들의 서버는 한국 밖에 있을 수 있어요. 비밀번호는 구글이 암호화해서 보관하고 운영자는 볼 수 없어요."],
-      ["4. 누가 볼 수 있나요", "프로필(닉네임, 사진, 상태 메시지, 생일)은 다른 사용자에게 보여요. 메시지는 그 채팅방에 있는 사람들이 봐요. 게시물은 내가 고른 공개 범위대로 보여요.\n메시지는 서버에 저장되고, 보내는 사람과 받는 사람만 풀 수 있는 방식(종단간 암호화)은 아니에요. 운영자는 신고를 처리하거나 오류를 고칠 때 필요한 만큼만 확인해요."],
+      ["3. 어디에 보관하나요", "• 계정·프로필·메시지: Google Firebase (구글의 서버)\n• 알림용 기기 주소: Cloudflare (알림 서버)\n• 앱 파일: GitHub Pages\n\n이 회사들의 서버는 한국 밖에 있을 수 있어요. 비밀번호는 구글이 암호화해서 보관하고 온챗팀는 볼 수 없어요."],
+      ["4. 누가 볼 수 있나요", "프로필(닉네임, 사진, 상태 메시지, 생일)은 다른 사용자에게 보여요. 메시지는 그 채팅방에 있는 사람들이 봐요. 게시물은 내가 고른 공개 범위대로 보여요.\n메시지는 서버에 저장되고, 보내는 사람과 받는 사람만 풀 수 있는 방식(종단간 암호화)은 아니에요. 온챗팀는 신고를 처리하거나 오류를 고칠 때 필요한 만큼만 확인해요."],
       ["5. 언제까지 보관하나요", "탈퇴하면 프로필, 계정 연결, 친구·차단 목록, 내 게시물, 온코인 기록을 지워요. 이미 보낸 메시지는 대화 상대의 채팅방에 남아요. 신고·정지 기록과 온챗에 보낸 문의는 같은 문제가 되풀이되지 않도록 남을 수 있어요."],
       ["6. 내 정보 고치기·지우기", "프로필은 프로필 편집에서 고칠 수 있고, 설정에서 탈퇴하면 위 5번대로 지워져요. 그 밖의 요청은 온챗(공식) 채팅으로 보내 주세요."],
       ["7. 어린이", "만 14세 미만은 보호자(부모님)의 허락을 받고 가입해 주세요. 보호자가 아이의 정보를 지워 달라고 하면 지워 드려요."],
@@ -1702,6 +1710,355 @@ $("privacy-row").addEventListener("click", () => openLegal("privacy"));
 $("welcome-terms").addEventListener("click", () => openLegal("terms"));
 $("welcome-privacy").addEventListener("click", () => openLegal("privacy"));
 
+/* ================= 이벤트 · 리뷰 ================= */
+// events/{id} = { title, desc, coin, open, at, kind }   kind: "review" 는 별점 리뷰 (자동 지급)
+// events/{id}/joins/{번호} = { nick, at, status }       status: "new" | "done"
+// reviews/{번호} = { stars, text, nick, at }
+const REVIEW_COIN = 10;
+const REVIEW_MIN = 10;      // 리뷰는 10글자 이상
+let eventsAll = [];
+let myJoins = {};           // 이벤트 id → 상태
+
+function eventRef(id) { return doc(db, "events", id); }
+// 기간: from(시작) ~ until(끝, 그날 밤 11:59). 0 이면 정하지 않음
+function evMD(ms) { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()}`; }
+function evPeriod(e) {
+  if (!e.from && !e.until) return "기간 없음 (계속)";
+  return `${e.from ? evMD(e.from) : "지금"} ~ ${e.until ? evMD(e.until) : "계속"}`;
+}
+function evState(e) {
+  const now = Date.now();
+  if (e.from && now < e.from) return "soon";
+  if (e.until && now > e.until) return "over";
+  return "on";
+}
+function newEventId(at) { return "e" + String(10000000000000 - at).padStart(14, "0"); }
+
+async function loadEvents() {
+  try {
+    const snap = await getDocs(query(collection(db, "events"), limit(30)));
+    eventsAll = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((e) => e.open !== false);
+    // 내가 신청한 것 확인
+    myJoins = {};
+    await Promise.all(eventsAll.map(async (e) => {
+      try {
+        const j = await getDoc(doc(db, "events", e.id, "joins", myPhone));
+        if (j.exists()) myJoins[e.id] = j.data().status || "new";
+      } catch (err) { /* 괜찮음 */ }
+    }));
+  } catch (err) { console.warn(err); eventsAll = []; }
+}
+function renderEvents() {
+  const box = $("event-list");
+  if (!box) return;
+  const rows = [];
+  // 리뷰 이벤트는 항상 맨 위
+  const done = gotFirst("review");
+  const rv = el("div", "event-card review");
+  rv.append(el("div", "ev-top", "⭐ 리뷰 쓰고 코인 받기"), el("div", "ev-desc", `별점과 ${REVIEW_MIN}글자 이상 리뷰를 남기면 바로 ${REVIEW_COIN}코인을 드려요. 한 번만 받을 수 있어요.`));
+  const rvFoot = el("div", "ev-foot");
+  rvFoot.append(el("span", "ev-coin", "🪙 " + REVIEW_COIN));
+  if (done) rvFoot.append(el("span", "ev-done", "받음 ✓"));
+  else {
+    const b = el("button", "btn sm", "리뷰 쓰기");
+    b.type = "button";
+    b.addEventListener("click", openReview);
+    rvFoot.append(b);
+  }
+  rv.append(rvFoot);
+  rows.push(rv);
+
+  for (const e of eventsAll) {
+    if (e.kind === "review") continue;
+    const state = evState(e);
+    if (state === "over" && !creatorMode && !myJoins[e.id]) continue;   // 끝난 건 안 보여요 (제작자는 보임)
+    const card = el("div", "event-card" + (state !== "on" ? " off" : ""));
+    card.append(el("div", "ev-top", "🎉 " + (e.title || "이벤트")), el("div", "ev-when", "📅 " + evPeriod(e) + (state === "soon" ? " · 곧 시작" : state === "over" ? " · 끝남" : "")), el("div", "ev-desc", e.desc || ""));
+    const foot = el("div", "ev-foot");
+    foot.append(el("span", "ev-coin", "🪙 " + (e.coin || 0)));
+    const st = myJoins[e.id];
+    if (st === "done") foot.append(el("span", "ev-done", "받음 ✓"));
+    else if (st) foot.append(el("span", "ev-wait", "확인 기다리는 중…"));
+    else if (state === "soon") foot.append(el("span", "ev-wait", `${evMD(e.from)}부터 참여할 수 있어요`));
+    else if (state === "over") foot.append(el("span", "ev-wait", "끝난 이벤트예요"));
+    else {
+      const b = el("button", "btn sm", "다 했어요!");
+      b.type = "button";
+      b.addEventListener("click", () => joinEvent(e, b));
+      foot.append(b);
+    }
+    if (creatorMode) {
+      const del = el("button", "btn sm ghost", "지우기");
+      del.type = "button";
+      del.addEventListener("click", () => removeEvent(e));
+      foot.append(del);
+    }
+    card.append(foot);
+    rows.push(card);
+  }
+  if (creatorMode) {
+    const add = el("button", "btn", "➕ 이벤트 만들기");
+    add.type = "button";
+    add.addEventListener("click", openEventNew);
+    rows.push(add);
+    const chk = el("button", "btn ghost", "📥 이벤트 신청 확인");
+    chk.type = "button";
+    chk.addEventListener("click", openEventJoins);
+    rows.push(chk);
+  }
+  box.replaceChildren(...rows);
+}
+async function joinEvent(e, btn) {
+  if (!myPhone || myJoins[e.id]) return;
+  if (evState(e) !== "on") return toast("지금은 참여할 수 없는 이벤트예요");
+  btn.disabled = true;
+  try {
+    await setDoc(doc(db, "events", e.id, "joins", myPhone), { nick: String((me && me.nickname) || "").slice(0, 12), at: Date.now(), status: "new" });
+    myJoins[e.id] = "new";
+    renderEvents();
+    toast("✅ 신청했어요. 제작자가 확인하면 코인이 들어와요");
+  } catch (err) { console.warn(err); toast("신청하지 못했어요"); btn.disabled = false; }
+}
+
+/* 리뷰 쓰기 */
+let reviewStars = 0;
+function paintStars() {
+  [...$("review-stars").children].forEach((b, i) => b.classList.toggle("on", i < reviewStars));
+}
+function openReview() {
+  if (gotFirst("review")) return toast("리뷰 보너스는 이미 받았어요");
+  reviewStars = 0;
+  $("review-text").value = "";
+  $("review-msg").textContent = "";
+  if (!$("review-stars").childElementCount) {
+    for (let i = 1; i <= 5; i++) {
+      const b = el("button", "", "★");
+      b.type = "button";
+      b.addEventListener("click", () => { reviewStars = i; paintStars(); });
+      $("review-stars").append(b);
+    }
+  }
+  paintStars();
+  openModal("review-modal");
+}
+$("review-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("review-msg");
+  const text = $("review-text").value.trim();
+  if (!reviewStars) return void (msg.textContent = "별점을 눌러 주세요.");
+  if (text.length < REVIEW_MIN) return void (msg.textContent = `리뷰를 ${REVIEW_MIN}글자 이상 써 주세요. (지금 ${text.length}글자)`);
+  msg.textContent = "보내는 중...";
+  try {
+    await setDoc(doc(db, "reviews", myPhone), { stars: reviewStars, text: text.slice(0, 300), nick: String((me && me.nickname) || "").slice(0, 12), at: Date.now() });
+    const ref = coinRef(myPhone);
+    if (!(await getDoc(ref)).exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    await updateDoc(ref, { n: increment(REVIEW_COIN), "first.review": true });
+    closeModal("review-modal");
+    toast(`🎉 리뷰 고마워요! 🪙 +${REVIEW_COIN}`);
+    confetti();
+    renderEvents();
+  } catch (err) {
+    console.warn(err);
+    msg.textContent = "보내지 못했어요. 이미 썼거나 Firestore 규칙을 확인해 주세요.";
+  }
+});
+
+/* 제작자: 이벤트 만들기 · 지우기 · 신청 확인 */
+function openEventNew() {
+  if (!creatorMode) return;
+  $("event-form").reset();
+  const d = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const ymd = (x) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  $("event-from").value = ymd(d);
+  $("event-until").value = ymd(new Date(Date.now() + 7 * 86400000));
+  openModal("event-new-modal");
+  setTimeout(() => $("event-title").focus(), 80);
+}
+$("event-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!creatorMode) return;
+  const title = $("event-title").value.trim().slice(0, 40);
+  const desc = $("event-desc").value.trim().slice(0, 500);
+  const coin = Math.floor(Number($("event-coin").value) || 0);
+  if (!title) return toast("제목을 써 주세요");
+  if (coin < 1 || coin > 1000) return toast("코인은 1~1000 사이로 넣어 주세요");
+  // 날짜 칸은 "2026-12-15" 꼴. 시작은 그날 0시, 끝은 그날 밤 23:59:59 (폰 시간 기준)
+  const fv = $("event-from").value, uv = $("event-until").value;
+  const from = fv ? new Date(fv + "T00:00:00").getTime() : 0;
+  const until = uv ? new Date(uv + "T23:59:59").getTime() : 0;
+  if (from && until && until < from) return toast("끝나는 날이 시작하는 날보다 빨라요");
+  const at = Date.now();
+  try {
+    await setDoc(eventRef(newEventId(at)), { title, desc, coin, open: true, at, kind: "custom", from, until });
+    closeModal("event-new-modal");
+    toast("🎉 이벤트를 만들었어요");
+    await loadEvents();
+    renderEvents();
+  } catch (err) { console.warn(err); toast("만들지 못했어요 (Firestore 규칙 확인)"); }
+});
+async function removeEvent(e) {
+  if (!creatorMode || !confirm(`'${e.title}' 이벤트를 지울까요?`)) return;
+  try {
+    await deleteDoc(eventRef(e.id));
+    eventsAll = eventsAll.filter((x) => x.id !== e.id);
+    renderEvents();
+    toast("지웠어요");
+  } catch (err) { console.warn(err); toast("지우지 못했어요"); }
+}
+async function openEventJoins() {
+  if (!creatorMode) return;
+  $("event-joins-title").textContent = "📥 이벤트 신청";
+  const box = $("event-joins-list");
+  box.replaceChildren(el("p", "oc-help", "불러오는 중..."));
+  openModal("event-joins-modal");
+  const rows = [];
+  for (const e of eventsAll) {
+    if (e.kind === "review") continue;
+    let snap;
+    try { snap = await getDocs(collection(db, "events", e.id, "joins")); } catch (err) { console.warn(err); continue; }
+    const waiting = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).filter((j) => j.status !== "done");
+    if (!waiting.length) continue;
+    rows.push(el("h4", "shop-h", `🎉 ${e.title} (🪙 ${e.coin})`));
+    for (const j of waiting) {
+      const row = el("div", "pick-row");
+      const name = el("div", "name");
+      name.append(j.nick || "(이름 없음)", el("div", "note", formatPhone(j.phone)));
+      const ok = el("button", "btn sm", `🪙 ${e.coin} 주기`);
+      ok.type = "button";
+      ok.addEventListener("click", async () => {
+        ok.disabled = true;
+        await giveCoins({ phone: j.phone, nickname: j.nick || formatPhone(j.phone) }, e.coin, null);
+        try { await updateDoc(doc(db, "events", e.id, "joins", j.phone), { status: "done" }); } catch (err) { console.warn(err); }
+        row.remove();
+      });
+      row.append(name, ok);
+      rows.push(row);
+    }
+  }
+  box.replaceChildren(...(rows.length ? rows : [el("p", "oc-help", "기다리는 신청이 없어요.")]));
+}
+/* 제작자: 받은 리뷰 보기 */
+async function openReviews() {
+  if (!creatorMode) return;
+  const box = $("event-joins-list");
+  box.replaceChildren(el("p", "oc-help", "불러오는 중..."));
+  $("event-joins-title").textContent = "⭐ 받은 리뷰";
+  openModal("event-joins-modal");
+  try {
+    const snap = await getDocs(query(collection(db, "reviews"), limit(300)));
+    const list = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).sort((a, b) => (b.at || 0) - (a.at || 0));
+    if (!list.length) return box.replaceChildren(el("p", "oc-help", "아직 리뷰가 없어요."));
+    box.replaceChildren(...list.map((r) => {
+      const card = el("div", "event-card");
+      card.append(el("div", "ev-top", "★".repeat(Math.max(1, Math.min(5, r.stars || 0))) + ` · ${r.nick || formatPhone(r.phone)}`), el("div", "ev-desc", r.text || ""));
+      return card;
+    }));
+  } catch (err) { console.warn(err); box.replaceChildren(el("p", "oc-help", "불러오지 못했어요.")); }
+}
+$("reviews-row").addEventListener("click", openReviews);
+
+/* ================= 가위바위보 ================= */
+// 메시지 하나가 게임 한 판이에요. 10초 안에 고르고, 10초가 지나면 같이 공개돼요.
+const RPS_SEC = 10;
+const RPS = { r: { e: "✊", n: "바위" }, s: { e: "✌️", n: "가위" }, p: { e: "✋", n: "보" } };
+// 이기는 쪽: 바위>가위, 가위>보, 보>바위
+const RPS_WIN = { r: "s", s: "p", p: "r" };
+function rpsOver(m) { return Date.now() >= ((m.rps && m.rps.until) || 0); }
+function rpsPicks(m) { return (m && m.picks) || {}; }
+function rpsWinner(m, room) {
+  const picks = rpsPicks(m);
+  const who = (room ? room.members : Object.keys(picks)).filter((p) => picks[p]);
+  if (who.length < 2) return null;
+  const [a, b] = who;
+  if (picks[a] === picks[b]) return "draw";
+  return RPS_WIN[picks[a]] === picks[b] ? a : b;
+}
+$("menu-rps").addEventListener("click", async () => {
+  const room = currentRoom;
+  if (!room) return;
+  if (banActive(myBan)) return toast("정지된 계정은 게임을 만들 수 없어요");
+  if (isGroup(room)) return toast("가위바위보는 1:1 채팅에서만 할 수 있어요");
+  closeModal("room-menu");
+  const until = Date.now() + RPS_SEC * 1000 + 1500; // 보내는 시간까지 조금 더
+  await sendItems([{ type: "rps", text: "가위바위보", rps: { until }, picks: {} }], "✊ 가위바위보 한 판!", null, room);
+});
+async function pickRps(m, v) {
+  const room = currentRoom;
+  if (!room || !RPS[v] || rpsOver(m) || rpsPicks(m)[myPhone]) return;
+  const picks = { ...rpsPicks(m), [myPhone]: v };
+  patchLocalMessage(m.id, { picks });
+  buzz([40]);
+  try {
+    await updateDoc(doc(db, "rooms", room.id, "messages", m.id), { [`picks.${myPhone}`]: v });
+  } catch (err) {
+    console.warn(err);
+    patchLocalMessage(m.id, { picks: rpsPicks(m) });
+    toast("고르지 못했어요 (시간이 지났을 수도 있어요)");
+  }
+}
+function rpsBubble(m) {
+  const room = currentRoom;
+  const picks = rpsPicks(m);
+  const over = rpsOver(m);
+  const mine = picks[myPhone] || "";
+  const box = el("div", "bubble rps" + (over ? " done" : ""));
+  box.dataset.mid = m.id;
+  box.dataset.until = String((m.rps && m.rps.until) || 0);
+  box.append(el("div", "rps-title", "✊✌️✋ 가위바위보"));
+
+  if (!over) {
+    const left = Math.max(0, Math.ceil((((m.rps && m.rps.until) || 0) - Date.now()) / 1000));
+    box.append(el("div", "rps-timer", `${left}초 안에 골라요!`));
+    const row = el("div", "rps-pick");
+    for (const [k, v] of Object.entries(RPS)) {
+      const b = el("button", mine === k ? "on" : "", v.e);
+      b.type = "button";
+      b.title = v.n;
+      b.disabled = !!mine;
+      b.addEventListener("click", () => pickRps(m, k));
+      row.append(b);
+    }
+    box.append(row);
+    const others = (room ? room.members.filter((p) => p !== myPhone) : []).filter((p) => picks[p]).length;
+    box.append(el("div", "rps-sub", (mine ? "나 고름 ✓ " : "아직 안 골랐어요 ") + (others ? "· 상대도 고름 ✓" : "· 상대 기다리는 중")));
+    return box;
+  }
+
+  // 공개!
+  const members = room ? room.members : Object.keys(picks);
+  const grid = el("div", "rps-open");
+  for (const p of members) {
+    const cell = el("div", "rps-cell");
+    const v = picks[p];
+    cell.append(el("div", "e", v ? RPS[v].e : "❔"), el("div", "n", p === myPhone ? "나" : nameOf(p)), el("div", "w", v ? RPS[v].n : "안 냈어요"));
+    grid.append(cell);
+  }
+  box.append(grid);
+  const win = rpsWinner(m, room);
+  let text = "아무도 안 냈어요";
+  if (win === "draw") text = "🤝 비겼어요!";
+  else if (win === myPhone) text = "🎉 내가 이겼어요!";
+  else if (win) text = `😭 ${nameOf(win)}님이 이겼어요`;
+  else if (Object.keys(picks).length === 1) text = picks[myPhone] ? "상대가 안 냈어요" : "내가 안 냈어요";
+  box.append(el("div", "rps-result", text));
+  return box;
+}
+// 10초가 지나면 저절로 공개되게 다시 그려요
+setInterval(() => {
+  const live = [...document.querySelectorAll(".rps[data-until]")].filter((b) => !b.classList.contains("done"));
+  for (const b of live) {
+    const until = Number(b.dataset.until) || 0;
+    const left = Math.ceil((until - Date.now()) / 1000);
+    if (left > 0) {
+      const t = b.querySelector(".rps-timer");
+      if (t) t.textContent = `${left}초 안에 골라요!`;
+    } else {
+      patchLocalMessage(b.dataset.mid, {});   // 공개 시점 → 다시 그리기
+      break;
+    }
+  }
+}, 500);
+
 /* ================= 모든 대화에서 찾기 ================= */
 // 방 하나하나를 서버에서 읽어와야 해서 (무료 사용량을 아끼려고) 버튼을 눌렀을 때만 찾아요
 const AS_ROOMS = 20;        // 최근 대화 20개 방까지
@@ -1710,7 +2067,7 @@ const asCache = new Map();  // 방 id → { at, msgs }  5분 동안 다시 안 �
 let asBusy = false;
 
 function asText(m) {
-  if (m.deleted || m.type === "system" || m.type === "image" || m.type === "voice" || m.type === "emoticon") return "";
+  if (m.deleted || m.type === "system" || m.type === "image" || m.type === "voice" || m.type === "emoticon" || m.type === "rps") return "";
   if (m.type === "poll") return [(m.poll || {}).q, ...(((m.poll || {}).opts) || [])].filter(Boolean).join(" ");
   return String(m.text || "");
 }
@@ -1806,9 +2163,10 @@ async function asOpen(h) {
 const FIRST = { photo: ["프로필 사진 넣기", 3], bday: ["생일 등록하기", 2], post: ["첫 게시물 올리기", 3] };
 const INVITE_COIN = 10;
 let firstBusy = false;
+const firstFailed = new Set();   // 한 번 실패하면 앱을 다시 켤 때까지 그만 (서버에 계속 쓰지 않게)
 function gotFirst(k) { return !!(myCoins.first && myCoins.first[k]); }
 async function claimFirst(k) {
-  if (!myPhone || !FIRST[k] || gotFirst(k) || firstBusy) return;
+  if (!myPhone || !FIRST[k] || gotFirst(k) || firstBusy || firstFailed.has(k)) return;
   firstBusy = true;
   try {
     const ref = coinRef(myPhone);
@@ -1816,14 +2174,14 @@ async function claimFirst(k) {
     await updateDoc(ref, { n: increment(FIRST[k][1]), ["first." + k]: true });
     toast(`🎉 ${FIRST[k][0]} 보너스 🪙 +${FIRST[k][1]}`);
     confetti();
-  } catch (err) { console.warn(err); }
+  } catch (err) { console.warn(err); firstFailed.add(k); }
   firstBusy = false;
 }
 // 조건을 채웠으면 알아서 줌 (프로필 사진 · 생일)
 function checkFirstBonus() {
   if (!myPhone || !me || !myCoins.loaded) return;
-  if (!gotFirst("photo") && safeImage(me.photo)) return void claimFirst("photo");
-  if (!gotFirst("bday") && bdayValid(me.birthday)) return void claimFirst("bday");
+  if (!gotFirst("photo") && !firstFailed.has("photo") && safeImage(me.photo)) return void claimFirst("photo");
+  if (!gotFirst("bday") && !firstFailed.has("bday") && bdayValid(me.birthday)) return void claimFirst("bday");
 }
 
 /* 나를 데려온 친구 쓰기: 둘 다 10코인 (한 번만) */
@@ -1909,6 +2267,17 @@ function renderMembers() {
       const t = tsMillis(u.createdAt);
       row.append(makeAvatar(u), name, el("span", "member-date", t ? new Date(t).toLocaleDateString("ko-KR", { year: "2-digit", month: "numeric", day: "numeric" }) + " 가입" : ""));
       row.addEventListener("click", () => { closeModal("members-modal"); openProfile(u, u.phone === myPhone); });
+      if (u.phone !== myPhone) {
+        const tools = el("div", "member-tools");
+        const coin = el("button", "btn sm ghost", "🪙");
+        coin.type = "button"; coin.title = "온코인 주기 / 뺏기";
+        coin.addEventListener("click", (e) => { e.stopPropagation(); closeModal("members-modal"); openCoinGift(u); });
+        const kick = el("button", "btn sm danger", "탈퇴");
+        kick.type = "button"; kick.title = "강제 탈퇴";
+        kick.addEventListener("click", (e) => { e.stopPropagation(); kickUser(u); });
+        tools.append(coin, kick);
+        row.append(tools);
+      }
       return row;
     })
   );
@@ -1930,6 +2299,40 @@ async function openMembers() {
 }
 $("members-row").addEventListener("click", openMembers);
 $("members-search").addEventListener("input", renderMembers);
+
+/* ---------- 제작자: 회원 강제 탈퇴 ---------- */
+// 할 수 있는 것: 프로필 · 온코인 · 게시물 · 친구목록 지우기 + 영구 정지 + 로그인 연결 끊기
+// 못 하는 것: 그 사람의 이메일 로그인(계정) 자체는 못 지워요. 그건 본인만 지울 수 있어요.
+async function kickUser(u) {
+  if (!creatorMode || !u || !u.phone) return;
+  if (u.phone === myPhone) return toast("내 계정은 여기서 못 지워요 (설정 → 회원 탈퇴)");
+  const nick = u.nickname || formatPhone(u.phone);
+  if (!confirm(`${nick}님을 강제 탈퇴시킬까요?\n\n· 프로필, 온코인, 게시물이 지워져요\n· 영구 정지돼요\n· 되돌릴 수 없어요`)) return;
+  if (!confirm(`정말로요? ${nick}님의 자료가 전부 사라져요.`)) return;
+  toast("지우는 중...");
+  try {
+    const at = Date.now();
+    // 1) 영구 정지 (다시 못 쓰게)
+    await setDoc(doc(db, "bans", u.phone), { until: 0, reason: "제작자 강제 탈퇴", at, nick: String(nick).slice(0, 12) });
+    // 2) 온코인 · 하위 자료 지우기
+    await deleteDoc(coinRef(u.phone)).catch(() => {});
+    for (const sub of ["friends", "blocked", "likes", "visits", "posts"]) {
+      try {
+        const snap = await getDocs(collection(db, "users", u.phone, sub));
+        for (const d of snap.docs) await deleteDoc(d.ref).catch(() => {});
+      } catch (err) { console.warn(sub, err); }
+    }
+    // 3) 프로필 + 로그인 연결 지우기 (연결이 끊기면 그 사람은 로그인해도 들어올 수 없어요)
+    if (u.uid) await deleteDoc(doc(db, "accounts", u.uid)).catch((e) => console.warn("accounts", e));
+    await deleteDoc(doc(db, "users", u.phone));
+    toast(`🗑️ ${nick}님을 탈퇴시켰어요`);
+    membersAll = membersAll.filter((x) => x.phone !== u.phone);
+    renderMembers();
+  } catch (err) {
+    console.warn(err);
+    toast("탈퇴시키지 못했어요 (Firestore 규칙 확인)");
+  }
+}
 
 /* ---------- 회원 탈퇴 ---------- */
 $("delete-acc-btn").addEventListener("click", () => {
@@ -3847,7 +4250,7 @@ function showTab(name) {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
   }
   if (name === "posts") { loadFeed(false); setTimeout(markFeedSeen, 1200); }
-  if (name === "shop") renderShop();
+  if (name === "shop") { renderShop(); renderEvents(); loadEvents().then(renderEvents); }
 }
 
 /* ================= 팝업 열고 닫기 ================= */
@@ -4521,7 +4924,14 @@ function applyRoomFilter() {
 const prefs = {
   get notify() { return readPref("onchat-notify", "on") === "on"; },
   get sound() { return readPref("onchat-sound", "on") === "on"; },
+  get buzz() { return readPref("onchat-buzz", "on") === "on"; },
 };
+// 앱을 보고 있을 때 메시지가 오면 짧게 지잉 (갤럭시·안드로이드만 됨)
+function buzzSupported() { return typeof navigator.vibrate === "function" && !isIOS(); }
+function buzz(pattern) {
+  if (!prefs.buzz || !buzzSupported()) return;
+  try { navigator.vibrate(pattern || [60, 50, 60]); } catch (e) { /* 안 되면 그냥 넘어감 */ }
+}
 function readPref(key, fallback) {
   try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
 }
@@ -4536,6 +4946,10 @@ function notifySupported() {
 function renderNotifySettings() {
   $("notify-switch").classList.toggle("on", prefs.notify);
   $("sound-switch").classList.toggle("on", prefs.sound);
+  $("buzz-switch").classList.toggle("on", prefs.buzz);
+  $("buzz-sub").textContent = !buzzSupported()
+    ? (isIOS() ? "아이폰은 앱 안에서 진동을 못 울려요 (애플이 막아 뒀어요)" : "이 폰·브라우저는 진동을 지원하지 않아요")
+    : prefs.buzz ? "앱을 보고 있을 때 메시지가 오면 짧게 울려요" : "";
   let sub = "";
   if (prefs.notify) {
     if (!notifySupported()) sub = "이 브라우저는 알림 창을 지원하지 않아요 (앱 안 알림만)";
@@ -4559,6 +4973,11 @@ $("notify-row").addEventListener("click", async () => {
     await Notification.requestPermission();
   }
   renderNotifySettings();
+});
+$("buzz-row").addEventListener("click", () => {
+  writePref("onchat-buzz", !prefs.buzz);
+  renderNotifySettings();
+  if (prefs.buzz) { if (buzzSupported()) buzz([70, 60, 70]); else toast(isIOS() ? "아이폰은 앱 안에서 진동을 못 울려요" : "이 폰은 진동을 지원하지 않아요"); }
 });
 $("sound-row").addEventListener("click", () => {
   writePref("onchat-sound", !prefs.sound);
@@ -4664,6 +5083,7 @@ async function notifyMessage(room) {
   if (hidden && pushOn() && PUSH_URL) return; // 서버 알림이 따로 옴
 
   if (prefs.sound) playDing();
+  buzz();                      // 앱을 켜 두고 있어도 진동
 
   if (!hidden) {
     showNotice(room, title, body);
@@ -5405,6 +5825,13 @@ function openProfile(user, isMe) {
         startCall(user.phone);
       });
       actions.append(talk);
+      const vid = el("button", "btn ghost", "영상통화");
+      vid.addEventListener("click", async () => {
+        closeModal("profile-modal");
+        await openDm(user);
+        startCall(user.phone, true);
+      });
+      actions.append(vid);
     }
 
     const block = el("button", "btn danger", "차단");
@@ -6185,6 +6612,7 @@ function openRoom(id) {
       if (!isGroup(currentRoom)) watchPresence(dmPartner(currentRoom));
       else currentRoom.members.forEach(watchPresence);
       $("call-btn").classList.toggle("hidden", isGroup(currentRoom) || !talkSupported());
+      $("video-btn").classList.toggle("hidden", isGroup(currentRoom) || !talkSupported());
       renderChatSub();
       renderDmBanner();
 
@@ -6626,6 +7054,8 @@ function renderMessages(forceBottom, applyKeep = false) {
       content = voiceBubble(m);
     } else if (m.type === "poll") {
       content = pollBubble(m);
+    } else if (m.type === "rps") {
+      content = rpsBubble(m);
     } else if (m.type === "image" && !safeImage(m.image)) {
       content = expiredPhoto();
     } else if (m.type === "image") {
@@ -6751,6 +7181,8 @@ function makeFailedRow(f) {
     content = el("div", "bubble", `🎤 음성 메시지 (${fmtDur(first.dur || 0)})`);
   } else if (first.type === "poll") {
     content = el("div", "bubble", "📊 투표: " + ((first.poll && first.poll.q) || ""));
+  } else if (first.type === "rps") {
+    content = el("div", "bubble", "✊ 가위바위보");
   } else if (f.items.length > 1) {
     content = makePhotoGrid(f.items, false);
   } else {
@@ -7059,6 +7491,7 @@ function openMessageMenu(m) {
   $("mm-report").classList.toggle("hidden", mine || !!m.deleted || m.type === "system" || !m.sender);
   renderMenuReacts(m);
   if (m.type === "poll") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "📊 " + ((m.poll && m.poll.q) || ""); }
+  if (m.type === "rps") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "✊ 가위바위보"; }
   openModal("msg-menu");
 }
 
@@ -7839,6 +8272,13 @@ function showCallScreen() {
   const u = userOf(call.partner);
   paintAvatar($("call-avatar"), u);
   $("call-name").textContent = u.nickname;
+  $("call-screen").classList.toggle("video", !!call.video);
+  $("call-brand").textContent = call.video ? "VIDEOCHAT · 영상통화" : "TALKCHAT · 톡챗";
+  if (call.video && call.stream) {
+    $("call-local").srcObject = call.stream;
+    $("call-local").classList.add("mirror");
+    $("call-local").play().catch(() => {});
+  }
   renderCallScreen();
   $("call-screen").classList.remove("hidden");
 }
@@ -7853,8 +8293,13 @@ function renderCallScreen() {
   $("call-mute").classList.toggle("on", !!call.muted);
   $("call-speaker").classList.toggle("hidden", incoming);
   $("call-speaker").classList.toggle("on", !!call.speaker && !call.autoFix);
+  $("call-cam").classList.toggle("hidden", incoming || !call.video);
+  $("call-cam").classList.toggle("on", !!call.camOff);
+  $("call-flip").classList.toggle("hidden", incoming || !call.video);
+  $("call-screen").classList.toggle("has-remote", !!call.remoteVideo && call.state === "connected");
+  const kind = call.video ? "영상통화" : "톡챗";
   let status = "";
-  if (call.state === "ringing") status = call.role === "caller" ? "톡챗 거는 중..." : "톡챗이 왔어요";
+  if (call.state === "ringing") status = call.role === "caller" ? `${kind} 거는 중...` : `${kind}가 왔어요`;
   else if (call.state === "connecting") status = "연결 중...";
   else if (call.state === "connected") status = formatDuration(Date.now() - call.connectedAt);
   $("call-status").textContent = status;
@@ -7920,6 +8365,16 @@ function makePeer(servers) {
   pc.ontrack = (e) => {
     const a = $("call-audio");
     c.remote = e.streams[0] || new MediaStream([e.track]);
+    if (e.track.kind === "video") {
+      // 상대 얼굴 (소리는 아래 <audio> 로만 내서 두 번 안 나게 muted)
+      const v = $("call-remote");
+      v.srcObject = c.remote;
+      v.muted = true;
+      v.play().catch(() => {});
+      c.remoteVideo = true;
+      renderCallScreen();
+      return;
+    }
     a.srcObject = c.remote;
     a.play().catch(() => {});
     applySpeaker();
@@ -8029,13 +8484,24 @@ function applySpeaker() {
   }
 }
 
-async function getMic() {
+function camConstraints(facing) {
+  return { facingMode: facing || "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } };
+}
+async function getMic(video) {
   // 아이폰(iOS 17+): 통화용 소리 설정 (기본은 수화기)
   try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) { /* 괜찮음 */ }
+  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (video) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio, video: camConstraints("user") });
+    } catch (e) {
+      toast("카메라를 못 써서 목소리로만 연결해요");
+    }
+  }
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    return await navigator.mediaDevices.getUserMedia({ audio });
   } catch (e) {
-    toast("마이크를 허용해야 톡챗을 할 수 있어요");
+    toast("마이크를 허용해야 통화를 할 수 있어요");
     return null;
   }
 }
@@ -8056,18 +8522,20 @@ async function keepAwake(on) {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && call) keepAwake(true); });
 
-async function startCall(partner) {
+async function startCall(partner, video = false) {
   if (!talkSupported()) return toast("이 브라우저는 톡챗을 지원하지 않아요");
   if (call) return toast("이미 톡챗 중이에요");
   if (!partner || partner === myPhone) return;
   if (blocked.has(partner)) return toast("차단한 사람에게는 톡챗을 걸 수 없어요");
   unlockAudio();
   keepAwake(true);
-  const stream = await getMic();
+  const stream = await getMic(video);
   if (!stream) return;
+  const withCam = stream.getVideoTracks().length > 0;
   const ref = doc(collection(db, "calls"));
   const roomId = [myPhone, partner].sort().join("_");
-  call = { id: ref.id, role: "caller", partner, roomId, stream, state: "ringing", stops: [], muted: false, startedAt: Date.now() };
+  call = { id: ref.id, role: "caller", partner, roomId, stream, state: "ringing", stops: [], muted: false, startedAt: Date.now(), video: withCam, facing: "user" };
+  if (withCam) { call.speaker = true; call.userSpeaker = true; } // 영상통화는 처음부터 스피커
   const c = call;
   showCallScreen();
   playTones("back");
@@ -8084,6 +8552,7 @@ async function startCall(partner) {
       state: "ringing",
       offer: { type: offer.type, sdp: offer.sdp },
       createdAt: Date.now(),
+      video: withCam,
     });
     c.docReady = true;
     c.outbox.splice(0).forEach((cand) => sendCandidate(c, cand));
@@ -8145,7 +8614,7 @@ function listenIncomingCalls(phone) {
 async function showIncoming(id, data) {
   await getUser(data.caller);
   if (call) return;
-  call = { id, role: "callee", partner: data.caller, roomId: data.roomId, offer: data.offer, state: "ringing", stops: [], muted: false, docReady: true };
+  call = { id, role: "callee", partner: data.caller, roomId: data.roomId, offer: data.offer, state: "ringing", stops: [], muted: false, docReady: true, video: !!data.video, facing: "user" };
   const c = call;
   showCallScreen();
   playTones("ring");
@@ -8170,10 +8639,15 @@ async function acceptCall() {
   keepAwake(true);
   c.state = "connecting";
   renderCallScreen();
-  const stream = await getMic();
+  const stream = await getMic(c.video);
   if (call !== c) return stream && stream.getTracks().forEach((t) => t.stop());
   if (!stream) return declineCall();
   c.stream = stream;
+  if (c.video) {
+    c.speaker = true; c.userSpeaker = true;
+    if (stream.getVideoTracks().length) { $("call-local").srcObject = stream; $("call-local").classList.add("mirror"); $("call-local").play().catch(() => {}); }
+    else c.camOff = true;
+  }
   try {
     c.pc = makePeer(await iceServers());
     stream.getTracks().forEach((t) => c.pc.addTrack(t, stream));
@@ -8228,6 +8702,9 @@ function finishCall(reason, byMe = false) {
   if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } }
   a.srcObject = null;
   a.muted = false;
+  $("call-remote").srcObject = null;
+  $("call-local").srcObject = null;
+  $("call-screen").classList.remove("has-remote");
   try { if (navigator.audioSession) navigator.audioSession.type = "auto"; } catch (e) { /* 괜찮음 */ }
   const talked = c.connectedAt ? Date.now() - c.connectedAt : 0;
 
@@ -8239,14 +8716,15 @@ function finishCall(reason, byMe = false) {
     busy: "상대가 통화 중이었어요",
     failed: talked ? `톡챗 ${formatDuration(talked)}` : "톡챗 연결에 실패했어요",
   }[reason] || "톡챗이 끊겼어요";
+  const shown = c.video ? msg.replace(/톡챗/g, "영상통화") : msg;
 
-  $("call-status").textContent = c.role === "callee" && reason === "missed" ? "부재중 톡챗" : msg;
+  $("call-status").textContent = c.role === "callee" && reason === "missed" ? (c.video ? "부재중 영상통화" : "부재중 톡챗") : shown;
   $("call-screen").classList.remove("ringing");
-  ["call-accept", "call-decline", "call-hang", "call-mute", "call-speaker"].forEach((id) => $(id).classList.add("hidden"));
+  ["call-accept", "call-decline", "call-hang", "call-mute", "call-speaker", "call-cam", "call-flip"].forEach((id) => $(id).classList.add("hidden"));
   setTimeout(() => { if (!call) $("call-screen").classList.add("hidden"); }, 1200);
 
   // 통화 기록은 건 사람이 채팅방에 남김
-  if (c.role === "caller") logCall(c, "📞 " + msg);
+  if (c.role === "caller") logCall(c, (c.video ? "📹 " : "📞 ") + shown);
 }
 
 async function logCall(c, text) {
@@ -8265,6 +8743,33 @@ async function logCall(c, text) {
 
 $("call-btn").addEventListener("click", () => {
   if (currentRoom && currentRoom.loaded && !isGroup(currentRoom)) startCall(dmPartner(currentRoom));
+});
+$("video-btn").addEventListener("click", () => {
+  if (currentRoom && currentRoom.loaded && !isGroup(currentRoom)) startCall(dmPartner(currentRoom), true);
+});
+// 카메라 끄기/켜기
+$("call-cam").addEventListener("click", () => {
+  if (!call || !call.stream) return;
+  call.camOff = !call.camOff;
+  call.stream.getVideoTracks().forEach((t) => (t.enabled = !call.camOff));
+  renderCallScreen();
+});
+// 앞/뒤 카메라 바꾸기
+$("call-flip").addEventListener("click", async () => {
+  const c = call;
+  if (!c || !c.stream || !c.pc) return;
+  c.facing = c.facing === "environment" ? "user" : "environment";
+  try {
+    const s2 = await navigator.mediaDevices.getUserMedia({ video: camConstraints(c.facing), audio: false });
+    const nt = s2.getVideoTracks()[0];
+    const sender = c.pc.getSenders().find((x) => x.track && x.track.kind === "video");
+    if (sender) await sender.replaceTrack(nt);
+    c.stream.getVideoTracks().forEach((t) => { c.stream.removeTrack(t); t.stop(); });
+    c.stream.addTrack(nt);
+    nt.enabled = !c.camOff;
+    $("call-local").srcObject = c.stream;
+    $("call-local").classList.toggle("mirror", c.facing === "user");
+  } catch (e) { console.warn(e); toast("카메라를 바꾸지 못했어요"); }
 });
 $("call-accept").addEventListener("click", acceptCall);
 $("call-decline").addEventListener("click", declineCall);
