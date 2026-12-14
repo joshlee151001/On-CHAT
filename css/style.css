@@ -1506,3 +1506,4 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 #finish-btn { margin-top: 10px; }
 .switch-mode { text-align: center; font-size: 13px; color: var(--text-sub); margin-top: 18px; }
 .switch-mode .link-btn { display: inline; margin: 0 0 0 4px; }
+.gift-tool { font-size: 64px; line-height: 1; text-align: center; padding: 10px 0 2px; }

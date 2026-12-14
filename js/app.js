@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261214e";
+import { EMOTICONS } from "./emoticons.js?b=20261214h";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1179,7 +1179,15 @@ function ownsPack(id) {
   // 제작자 선물(gifts) 또는 온코인으로 산 것(coins.packs)
   return !!(creatorMode || giftPacks[id] || (myCoins.packs && myCoins.packs[id]));
 }
+// 이모티콘 말고 선물할 수 있는 기능 (gifts/{번호}.packs 에 같이 들어가요)
+const GIFT_TOOLS = { autoclick: { name: "🖱️ 오토클리커", emoji: "🖱️", desc: "정한 곳을 자동으로 계속 눌러요" } };
+function canAutoClick() { return !!(creatorMode || giftPacks.autoclick); }
+function giftName(id) { return (EMOTICONS[id] && EMOTICONS[id].name) || (GIFT_TOOLS[id] && GIFT_TOOLS[id].name) || id; }
 function renderGiftTabs() {
+  // 선물받은 오토클리커: 설정에 줄이 생기고, 선물을 거두면 바로 꺼져요
+  const acRow = $("ac-user-row");
+  if (acRow) acRow.classList.toggle("hidden", creatorMode || !giftPacks.autoclick);
+  if (!canAutoClick() && $("ac-panel")) stopAutoClicker(true);
   for (const [id, pack] of Object.entries(EMOTICONS)) {
     if (!pack.gift) continue;
     const tab = $("emo-tab-" + id);
@@ -1207,6 +1215,12 @@ function giftPackId() { return $("gift-pack").value || "yagu"; }
 function paintGiftPreview() {
   const id = giftPackId();
   const pack = EMOTICONS[id];
+  if (GIFT_TOOLS[id]) {
+    const big = el("div", "gift-tool", GIFT_TOOLS[id].emoji);
+    $("gift-preview").replaceChildren(big, el("p", "oc-help", GIFT_TOOLS[id].desc));
+    $("gift-results").replaceChildren();
+    return;
+  }
   if (!pack) return;
   $("gift-preview").replaceChildren(...Object.keys(pack.items).slice(0, 8).map((k) => emoticonImg(id + "/" + k)));
   $("gift-results").replaceChildren();
@@ -1222,6 +1236,12 @@ function openGift() {
       o.textContent = pack.name + (PACK_PRICE[id] ? ` (상점 🪙 ${PACK_PRICE[id]})` : "");
       sel.append(o);
     }
+    for (const [id, t] of Object.entries(GIFT_TOOLS)) {
+      const o = document.createElement("option");
+      o.value = id;
+      o.textContent = t.name + " (기능)";
+      sel.append(o);
+    }
     sel.addEventListener("change", paintGiftPreview);
   }
   paintGiftPreview();
@@ -1235,11 +1255,13 @@ async function setGift(u, on, row) {
   try {
     const at = Date.now();
     const id = giftPackId();
-    const nm = (EMOTICONS[id] && EMOTICONS[id].name) || id;
+    const nm = giftName(id);
     const batch = writeBatch(db);
     batch.set(doc(db, "gifts", u.phone), { packs: { [id]: on }, at }, { merge: true });
     if (on) {
-      const text = `🎁 ${u.nickname}님에게 ${nm} 이모티콘을 선물했어요! 채팅에서 이모티콘 버튼을 눌러 보세요.`;
+      const text = GIFT_TOOLS[id]
+        ? `🎁 ${u.nickname}님에게 ${nm} 기능을 선물했어요! 설정 → 앱 → ${nm} 에서 쓸 수 있어요.`
+        : `🎁 ${u.nickname}님에게 ${nm} 이모티콘을 선물했어요! 채팅에서 이모티콘 버튼을 눌러 보세요.`;
       batch.set(doc(collection(db, "support", u.phone, "messages")), { from: OC_ID, text, at });
       batch.set(doc(db, "support", u.phone), {
         phone: u.phone, nickname: String(u.nickname || "").slice(0, 12),
@@ -1373,6 +1395,7 @@ function startCoins(phone) {
       packs: (d && d.packs) || {},
       first: (d && d.first) || {},
       inviter: (d && d.inviter) || "",
+      done: (d && d.done) || {},
       loaded: true,
     };
     // 친구가 코인을 보내 줬을 때
@@ -1476,7 +1499,7 @@ function renderShop() {
   };
   earn.append(line(false, "친구를 온챗에 데려오기", INVITE_COIN, "여러 번 받을 수 있어요 · 친구가 아래 칸에 내 닉네임을 쓰면 들어와요"));
   earn.append(line(invitedAlready(), "나를 데려온 친구 쓰기", INVITE_COIN, "한 번만 · 둘 다 받아요"));
-  earn.append(line(gotFirst("review"), "⭐ 리뷰 쓰기 (별점 + 10글자 이상)", REVIEW_COIN, "한 번만 · 아래 이벤트에서"));
+  if (reviewOn) earn.append(line(gotFirst("review"), "⭐ 리뷰 쓰기 (별점 + 10글자 이상)", REVIEW_COIN, "한 번만 · 아래 이벤트에서"));
   for (const [k, [label, amt]] of Object.entries(FIRST)) earn.append(line(gotFirst(k), label, amt, "한 번만"));
   if (!invitedAlready()) {
     const b = el("button", "btn sm", "🎁 초대한 친구 쓰기");
@@ -1715,6 +1738,7 @@ $("welcome-privacy").addEventListener("click", () => openLegal("privacy"));
 // events/{id}/joins/{번호} = { nick, at, status }       status: "new" | "done"
 // reviews/{번호} = { stars, text, nick, at }
 const REVIEW_COIN = 10;
+let reviewOn = true;        // 리뷰 이벤트 켜짐? (제작자가 상점에서 끄고 켬 → events/review 의 open)
 const REVIEW_MIN = 10;      // 리뷰는 10글자 이상
 let eventsAll = [];
 let myJoins = {};           // 이벤트 id → 상태
@@ -1737,10 +1761,13 @@ function newEventId(at) { return "e" + String(10000000000000 - at).padStart(14, 
 async function loadEvents() {
   try {
     const snap = await getDocs(query(collection(db, "events"), limit(30)));
-    eventsAll = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((e) => e.open !== false);
+    const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const rv = all.find((e) => e.id === "review");
+    reviewOn = !(rv && rv.open === false);
+    eventsAll = all.filter((e) => e.open !== false && e.kind !== "review");
     // 내가 신청한 것 확인
     myJoins = {};
-    await Promise.all(eventsAll.map(async (e) => {
+    await Promise.all(eventsAll.filter((e) => e.kind !== "question").map(async (e) => {
       try {
         const j = await getDoc(doc(db, "events", e.id, "joins", myPhone));
         if (j.exists()) myJoins[e.id] = j.data().status || "new";
@@ -1752,32 +1779,48 @@ function renderEvents() {
   const box = $("event-list");
   if (!box) return;
   const rows = [];
-  // 리뷰 이벤트는 항상 맨 위
+  // 리뷰 이벤트는 맨 위 (켜져 있을 때만, 제작자는 꺼져 있어도 보임)
   const done = gotFirst("review");
-  const rv = el("div", "event-card review");
+  if (reviewOn || creatorMode) {
+  const rv = el("div", "event-card review" + (reviewOn ? "" : " off"));
   rv.append(el("div", "ev-top", "⭐ 리뷰 쓰고 코인 받기"), el("div", "ev-desc", `별점과 ${REVIEW_MIN}글자 이상 리뷰를 남기면 바로 ${REVIEW_COIN}코인을 드려요. 한 번만 받을 수 있어요.`));
   const rvFoot = el("div", "ev-foot");
   rvFoot.append(el("span", "ev-coin", "🪙 " + REVIEW_COIN));
-  if (done) rvFoot.append(el("span", "ev-done", "받음 ✓"));
+  if (!reviewOn) rvFoot.append(el("span", "ev-wait", "꺼져 있어요 (제작자에게만 보여요)"));
+  else if (done) rvFoot.append(el("span", "ev-done", "받음 ✓"));
   else {
     const b = el("button", "btn sm", "리뷰 쓰기");
     b.type = "button";
     b.addEventListener("click", openReview);
     rvFoot.append(b);
   }
+  if (creatorMode) {
+    const t = el("button", "btn sm ghost", reviewOn ? "끄기" : "다시 켜기");
+    t.type = "button";
+    t.addEventListener("click", () => setReviewOn(!reviewOn));
+    rvFoot.append(t);
+  }
   rv.append(rvFoot);
   rows.push(rv);
+  }
 
   for (const e of eventsAll) {
     if (e.kind === "review") continue;
     const state = evState(e);
-    if (state === "over" && !creatorMode && !myJoins[e.id]) continue;   // 끝난 건 안 보여요 (제작자는 보임)
+    const q = e.kind === "question";
+    if (state === "over" && !creatorMode && !myJoins[e.id] && !(q && answeredEv(e.id))) continue;   // 끝난 건 안 보여요 (제작자는 보임)
     const card = el("div", "event-card" + (state !== "on" ? " off" : ""));
-    card.append(el("div", "ev-top", "🎉 " + (e.title || "이벤트")), el("div", "ev-when", "📅 " + evPeriod(e) + (state === "soon" ? " · 곧 시작" : state === "over" ? " · 끝남" : "")), el("div", "ev-desc", e.desc || ""));
+    card.append(el("div", "ev-top", (q ? "💬 " : "🎉 ") + (e.title || "이벤트")), el("div", "ev-when", "📅 " + evPeriod(e) + (state === "soon" ? " · 곧 시작" : state === "over" ? " · 끝남" : "")), el("div", "ev-desc", e.desc || ""));
     const foot = el("div", "ev-foot");
     foot.append(el("span", "ev-coin", "🪙 " + (e.coin || 0)));
     const st = myJoins[e.id];
-    if (st === "done") foot.append(el("span", "ev-done", "받음 ✓"));
+    if (q && answeredEv(e.id)) foot.append(el("span", "ev-done", "답함 · 받음 ✓"));
+    else if (q && state === "on") {
+      const b = el("button", "btn sm", "답하기");
+      b.type = "button";
+      b.addEventListener("click", () => openAnswer(e));
+      foot.append(b);
+    } else if (st === "done") foot.append(el("span", "ev-done", "받음 ✓"));
     else if (st) foot.append(el("span", "ev-wait", "확인 기다리는 중…"));
     else if (state === "soon") foot.append(el("span", "ev-wait", `${evMD(e.from)}부터 참여할 수 있어요`));
     else if (state === "over") foot.append(el("span", "ev-wait", "끝난 이벤트예요"));
@@ -1786,6 +1829,12 @@ function renderEvents() {
       b.type = "button";
       b.addEventListener("click", () => joinEvent(e, b));
       foot.append(b);
+    }
+    if (creatorMode && q) {
+      const box = el("button", "btn sm ghost", "📬 답변함");
+      box.type = "button";
+      box.addEventListener("click", () => openAnswers(e));
+      foot.append(box);
     }
     if (creatorMode) {
       const del = el("button", "btn sm ghost", "지우기");
@@ -1806,6 +1855,7 @@ function renderEvents() {
     chk.addEventListener("click", openEventJoins);
     rows.push(chk);
   }
+  if (!rows.length) rows.push(el("p", "oc-help", "지금 하는 이벤트가 없어요."));
   box.replaceChildren(...rows);
 }
 async function joinEvent(e, btn) {
@@ -1825,24 +1875,35 @@ let reviewStars = 0;
 function paintStars() {
   [...$("review-stars").children].forEach((b, i) => b.classList.toggle("on", i < reviewStars));
 }
+function ensureStars() {
+  if ($("review-stars").childElementCount) return;
+  for (let i = 1; i <= 5; i++) {
+    const b = el("button", "", "★");
+    b.type = "button";
+    b.addEventListener("click", () => { reviewStars = i; paintStars(); });
+    $("review-stars").append(b);
+  }
+}
 function openReview() {
   if (gotFirst("review")) return toast("리뷰 보너스는 이미 받았어요");
+  if (!reviewOn) return toast("지금은 리뷰 이벤트를 안 해요");
+  answerTarget = null;
   reviewStars = 0;
   $("review-text").value = "";
   $("review-msg").textContent = "";
-  if (!$("review-stars").childElementCount) {
-    for (let i = 1; i <= 5; i++) {
-      const b = el("button", "", "★");
-      b.type = "button";
-      b.addEventListener("click", () => { reviewStars = i; paintStars(); });
-      $("review-stars").append(b);
-    }
-  }
+  ensureStars();
   paintStars();
+  $("review-title").textContent = "⭐ 리뷰 쓰기";
+  $("review-help").textContent = `온챗을 써 보니 어땠어요? 별점과 ${REVIEW_MIN}글자 이상 리뷰를 남기면 ${REVIEW_COIN}코인을 드려요. 한 번만 받을 수 있어요.`;
+  $("review-stars").classList.remove("hidden");
+  $("review-label").textContent = `리뷰 (${REVIEW_MIN}~300글자)`;
+  $("review-text").placeholder = "좋았던 점, 아쉬운 점을 써 주세요";
+  $("review-send").textContent = `보내고 ${REVIEW_COIN}코인 받기`;
   openModal("review-modal");
 }
 $("review-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (answerTarget) return sendAnswer(answerTarget);
   const msg = $("review-msg");
   const text = $("review-text").value.trim();
   if (!reviewStars) return void (msg.textContent = "별점을 눌러 주세요.");
@@ -1863,6 +1924,83 @@ $("review-form").addEventListener("submit", async (e) => {
   }
 });
 
+/* ---------- 질문 이벤트: 답을 쓰면 바로 코인, 답은 "답변함"에 모여요 ---------- */
+// events/{id} (kind: "question") + events/{id}/answers/{번호} = { text, stars, nick, at }
+// 받은 코인은 coins.done.{이벤트id} 로 표시해서 한 번만 받아요
+let answerTarget = null;   // null 이면 리뷰, 아니면 질문 이벤트
+function answeredEv(id) { return !!(myCoins.done && myCoins.done[id]); }
+function openAnswer(e) {
+  answerTarget = e;
+  if (answeredEv(e.id)) return toast("이미 답했어요");
+  reviewStars = 0;
+  $("review-text").value = "";
+  $("review-msg").textContent = "";
+  ensureStars();
+  paintStars();
+  const min = Number(e.minLen) || 0;
+  $("review-title").textContent = "💬 " + (e.title || "질문");
+  $("review-help").textContent = (e.desc || "") + `\n\n답을 보내면 바로 ${e.coin}코인을 드려요. 한 번만 받을 수 있어요.`;
+  $("review-stars").classList.toggle("hidden", !e.stars);
+  $("review-label").textContent = min ? `답 (${min}~300글자)` : "답 (300글자까지)";
+  $("review-text").placeholder = "여기에 답을 써 주세요";
+  $("review-send").textContent = `보내고 ${e.coin}코인 받기`;
+  openModal("review-modal");
+}
+async function sendAnswer(e) {
+  const msg = $("review-msg");
+  const text = $("review-text").value.trim();
+  const min = Number(e.minLen) || 0;
+  if (e.stars && !reviewStars) return void (msg.textContent = "별점을 눌러 주세요.");
+  if (!text) return void (msg.textContent = "답을 써 주세요.");
+  if (text.length < min) return void (msg.textContent = `${min}글자 이상 써 주세요. (지금 ${text.length}글자)`);
+  if (evState(e) !== "on") return void (msg.textContent = "지금은 답할 수 없는 이벤트예요.");
+  msg.textContent = "보내는 중...";
+  try {
+    await setDoc(doc(db, "events", e.id, "answers", myPhone), { text: text.slice(0, 300), stars: e.stars ? reviewStars : 0, nick: String((me && me.nickname) || "").slice(0, 12), at: Date.now() });
+    const ref = coinRef(myPhone);
+    if (!(await getDoc(ref)).exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    await updateDoc(ref, { n: increment(e.coin), ["done." + e.id]: true, lastEv: e.id });
+    closeModal("review-modal");
+    toast(`🎉 답해 줘서 고마워요! 🪙 +${e.coin}`);
+    confetti();
+    renderEvents();
+  } catch (err) {
+    console.warn(err);
+    msg.textContent = "보내지 못했어요. 이미 답했거나 Firestore 규칙을 확인해 주세요.";
+  }
+}
+// 제작자: 질문 이벤트 답변함
+async function openAnswers(e) {
+  if (!creatorMode) return;
+  const box = $("event-joins-list");
+  $("event-joins-title").textContent = "📬 답변함 · " + (e.title || "");
+  box.replaceChildren(el("p", "oc-help", "불러오는 중..."));
+  openModal("event-joins-modal");
+  try {
+    const snap = await getDocs(query(collection(db, "events", e.id, "answers"), limit(500)));
+    const list = snap.docs.map((d) => ({ phone: d.id, ...d.data() })).sort((a, b) => (b.at || 0) - (a.at || 0));
+    if (!list.length) return box.replaceChildren(el("p", "oc-help", "아직 답이 없어요."));
+    box.replaceChildren(el("p", "oc-help", `${list.length}명이 답했어요.`), ...list.map((r) => {
+      const card = el("div", "event-card");
+      const stars = r.stars ? "★".repeat(Math.max(1, Math.min(5, r.stars))) + " · " : "";
+      card.append(el("div", "ev-top", stars + (r.nick || formatPhone(r.phone))), el("div", "ev-desc", r.text || ""));
+      return card;
+    }));
+  } catch (err) { console.warn(err); box.replaceChildren(el("p", "oc-help", "불러오지 못했어요.")); }
+}
+// 제작자: 리뷰 이벤트 끄기 / 다시 켜기 (events/review 문서의 open)
+async function setReviewOn(on) {
+  if (!creatorMode) return;
+  if (!on && !confirm("리뷰 이벤트를 끌까요? 사람들 화면에서 사라져요. (이미 받은 리뷰는 그대로 남아요)")) return;
+  try {
+    await setDoc(eventRef("review"), { title: "리뷰", desc: "", coin: REVIEW_COIN, open: on, at: Date.now(), kind: "review", from: 0, until: 0 });
+    reviewOn = on;
+    renderEvents();
+    if (shopOpen()) renderShop(), renderEvents();
+    toast(on ? "⭐ 리뷰 이벤트를 다시 켰어요" : "리뷰 이벤트를 껐어요");
+  } catch (err) { console.warn(err); toast("바꾸지 못했어요 (Firestore 규칙 확인)"); }
+}
+
 /* 제작자: 이벤트 만들기 · 지우기 · 신청 확인 */
 function openEventNew() {
   if (!creatorMode) return;
@@ -1871,6 +2009,7 @@ function openEventNew() {
   const ymd = (x) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
   $("event-from").value = ymd(d);
   $("event-until").value = ymd(new Date(Date.now() + 7 * 86400000));
+  $("event-q-opts").classList.add("hidden");
   openModal("event-new-modal");
   setTimeout(() => $("event-title").focus(), 80);
 }
@@ -1887,9 +2026,13 @@ $("event-form").addEventListener("submit", async (e) => {
   const from = fv ? new Date(fv + "T00:00:00").getTime() : 0;
   const until = uv ? new Date(uv + "T23:59:59").getTime() : 0;
   if (from && until && until < from) return toast("끝나는 날이 시작하는 날보다 빨라요");
+  const kind = $("event-kind").value === "question" ? "question" : "custom";
+  const extra = kind === "question"
+    ? { stars: $("event-stars").checked, minLen: Math.max(0, Math.min(300, Math.floor(Number($("event-min").value) || 0))) }
+    : {};
   const at = Date.now();
   try {
-    await setDoc(eventRef(newEventId(at)), { title, desc, coin, open: true, at, kind: "custom", from, until });
+    await setDoc(eventRef(newEventId(at)), { title, desc, coin, open: true, at, kind, from, until, ...extra });
     closeModal("event-new-modal");
     toast("🎉 이벤트를 만들었어요");
     await loadEvents();
@@ -1956,6 +2099,12 @@ async function openReviews() {
   } catch (err) { console.warn(err); box.replaceChildren(el("p", "oc-help", "불러오지 못했어요.")); }
 }
 $("reviews-row").addEventListener("click", openReviews);
+$("event-kind").addEventListener("change", () => {
+  const q = $("event-kind").value === "question";
+  $("event-q-opts").classList.toggle("hidden", !q);
+  $("event-desc").placeholder = q ? "예: 온챗에 새로 생겼으면 하는 기능은 뭐예요?" : "예: 친구 3명을 온챗에 데려오고 '다 했어요'를 눌러 주세요.";
+  $("event-desc-label").textContent = q ? "질문" : "뭘 해야 하는지 설명";
+});
 
 /* ================= 가위바위보 ================= */
 // 메시지 하나가 게임 한 판이에요. 10초 안에 고르고, 10초가 지나면 같이 공개돼요.
@@ -4111,7 +4260,7 @@ $("oce-form").addEventListener("submit", async (e) => {
   }
 });
 
-/* ================= 오토클리커 (제작자 전용, 테스트용) ================= */
+/* ================= 오토클리커 (제작자 + 제작자에게 선물받은 사람) ================= */
 let ac = { x: null, y: null, timer: null, count: 0, max: 0, gap: 200 };
 function acEls() {
   let panel = $("ac-panel");
@@ -4156,12 +4305,13 @@ function acEls() {
   return panel;
 }
 function openAutoClicker() {
-  if (!creatorMode) return;
+  if (!canAutoClick()) return toast("오토클리커는 선물받아야 쓸 수 있어요");
   acEls();
   $("ac-panel").style.display = "";
   toast("🎯 누를 곳을 먼저 정해 주세요");
 }
 $("ac-row").addEventListener("click", openAutoClicker);
+$("ac-user-row").addEventListener("click", openAutoClicker);
 
 function acPick() {
   if (ac.timer) stopAutoClicker(false);
@@ -4204,7 +4354,7 @@ function acClickOnce() {
   if (ac.max > 0 && ac.count >= ac.max) stopAutoClicker(false);
 }
 function startAutoClicker() {
-  if (!creatorMode) return;
+  if (!canAutoClick()) return;
   const panel = acEls();
   if (ac.x == null) { toast("🎯 누를 곳을 먼저 정해 주세요"); return acPick(); }
   ac.gap = Number(panel.querySelector('[data-a="gap"]').value) || 50;
@@ -8431,9 +8581,21 @@ function markConnected() {
   clearTimeout(call.ringTimer);
   call.tick = setInterval(renderCallScreen, 1000);
   renderCallScreen();
-  // 아이폰은 처음에 소리를 큰 스피커로 내보내는 경우가 있음
-  // → 신호음이 꺼진 뒤, 스피커 켰다 끄기를 한 번 자동으로 해서 수화기로 돌려놓음
   const c = call;
+  // 새 방식(setSinkId)이 되는 폰: 수화기 장치를 찾았으면 그걸로 바로 정하고 끝
+  if (canSink()) {
+    findReceiver().then((rid) => {
+      if (call !== c) return;
+      if (rid || c.speaker) { applySpeaker(); renderCallScreen(); }
+      else oldSpeakerFix(c);
+    });
+    return;
+  }
+  oldSpeakerFix(c);
+}
+// 예전 방식: 아이폰은 처음에 소리를 큰 스피커로 내보내는 경우가 있음
+// → 신호음이 꺼진 뒤, 스피커 켰다 끄기를 한 번 자동으로 해서 수화기로 돌려놓음
+function oldSpeakerFix(c) {
   setTimeout(() => {
     if (call !== c || c.speaker) return;
     c.speaker = true;
@@ -8450,11 +8612,37 @@ function markConnected() {
 }
 
 // 스피커: 끄면 귀에 대는 수화기, 켜면 큰 스피커
-// (아이폰 웹은 공식 방법이 없어서: 끄면 <audio>로, 켜면 소리 장치(Web Audio)로 내보냄)
-function applySpeaker() {
+// 1순위(새 방식): <audio>.setSinkId — 아이폰(iOS 17+ 사파리)은 '' = 큰 스피커, 수화기 장치 id = 수화기
+// 2순위(예전 방식): 끄면 <audio>로, 켜면 소리 장치(Web Audio)로 내보냄
+let receiverId = null;   // 수화기 장치 id ("" = 못 찾음, null = 아직 안 찾음)
+function canSink() { return typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype; }
+async function findReceiver() {
+  if (receiverId !== null) return receiverId;
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const r = devs.find((d) => d.kind === "audiooutput" && /receiver|earpiece|iphone|수화기/i.test(d.label) && !/speaker|스피커/i.test(d.label));
+    receiverId = r ? r.deviceId : "";
+  } catch (e) { receiverId = ""; }
+  return receiverId;
+}
+async function applySpeaker() {
   const c = call;
   if (!c) return;
   const a = $("call-audio");
+  if (canSink()) {
+    const rid = await findReceiver();
+    if (call !== c) return;
+    if (c.speaker || rid) {
+      if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } c.spk = null; }
+      a.muted = false;
+      try {
+        await a.setSinkId(c.speaker ? "" : rid);
+        a.play().catch(() => {});
+        c.sinkOk = true;
+        return;
+      } catch (e) { console.warn("setSinkId 실패", e); }
+    }
+  }
   if (c.speaker && c.remote) {
     if (!audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;

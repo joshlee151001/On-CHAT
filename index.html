@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261214e">
+  <link rel="stylesheet" href="css/style.css?b=20261214h">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -194,6 +194,9 @@
           <span>알림 진동<small class="setting-sub" id="buzz-sub"></small></span> <span id="buzz-switch" class="switch"></span>
         </button>
         <div class="section-title">앱</div>
+        <button id="ac-user-row" class="setting-row hidden">
+          <span>🖱️ 오토클리커<small class="setting-sub">선물받은 기능 · 정한 곳을 자동으로 계속 눌러요</small></span> <span class="setting-value">›</span>
+        </button>
         <button id="install-row" class="setting-row">
           <span>홈 화면에 앱 추가<small class="setting-sub">주소창 없이 앱처럼 열려요</small></span>
           <span class="setting-value">›</span>
@@ -722,16 +725,16 @@
     <div id="review-modal" class="overlay hidden">
       <div class="sheet scroll">
         <div class="sheet-head">
-          <h3>⭐ 리뷰 쓰기</h3>
+          <h3 id="review-title">⭐ 리뷰 쓰기</h3>
           <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
-        <p class="oc-help">온챗을 써 보니 어땠어요? 별점과 10글자 이상 리뷰를 남기면 10코인을 드려요. 한 번만 받을 수 있어요.</p>
+        <p id="review-help" class="oc-help" style="white-space:pre-line">온챗을 써 보니 어땠어요? 별점과 10글자 이상 리뷰를 남기면 10코인을 드려요. 한 번만 받을 수 있어요.</p>
         <form id="review-form" class="form">
           <div id="review-stars" class="review-stars"></div>
-          <label class="field-label" for="review-text">리뷰 (10~300글자)</label>
+          <label id="review-label" class="field-label" for="review-text">리뷰 (10~300글자)</label>
           <textarea id="review-text" class="input" rows="4" maxlength="300" placeholder="좋았던 점, 아쉬운 점을 써 주세요"></textarea>
           <p id="review-msg" class="pw-msg"></p>
-          <button class="btn" type="submit">보내고 10코인 받기</button>
+          <button id="review-send" class="btn" type="submit">보내고 10코인 받기</button>
         </form>
       </div>
     </div>
@@ -744,6 +747,11 @@
           <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <form id="event-form" class="form">
+          <label class="field-label" for="event-kind">종류</label>
+          <select id="event-kind" class="input">
+            <option value="custom">🎉 참여형 — "다 했어요" 누르면 내가 확인하고 코인 주기</option>
+            <option value="question">💬 질문형 — 답을 쓰면 바로 코인, 답은 답변함에 모임</option>
+          </select>
           <label class="field-label" for="event-title">제목</label>
           <input id="event-title" class="input" type="text" maxlength="40" placeholder="예: 친구 3명 초대하기" autocomplete="off">
           <label class="field-label" for="event-coin">줄 코인 (1~1000)</label>
@@ -753,7 +761,12 @@
             <div><label class="field-label" for="event-until">끝나는 날</label><input id="event-until" class="input" type="date"></div>
           </div>
           <p class="oc-help">날짜를 비우면 기간 없이 계속 열려 있어요. 끝나는 날은 그날 밤 12시까지예요.</p>
-          <label class="field-label" for="event-desc">뭘 해야 하는지 설명</label>
+          <div id="event-q-opts" class="hidden">
+            <label class="del-check"><input id="event-stars" type="checkbox"> 별점(★1~5)도 받기</label>
+            <label class="field-label" for="event-min">답 최소 글자 수 (0이면 제한 없음)</label>
+            <input id="event-min" class="input" type="number" min="0" max="300" value="10" inputmode="numeric">
+          </div>
+          <label id="event-desc-label" class="field-label" for="event-desc">뭘 해야 하는지 설명</label>
           <textarea id="event-desc" class="input" rows="4" maxlength="500" placeholder="예: 친구 3명을 온챗에 데려오고 '다 했어요'를 눌러 주세요."></textarea>
           <button class="btn" type="submit">만들기</button>
         </form>
@@ -1158,6 +1171,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261214e"></script>
+  <script type="module" src="js/app.js?b=20261214h"></script>
 </body>
 </html>
