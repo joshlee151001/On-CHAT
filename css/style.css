@@ -1507,3 +1507,15 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 .switch-mode { text-align: center; font-size: 13px; color: var(--text-sub); margin-top: 18px; }
 .switch-mode .link-btn { display: inline; margin: 0 0 0 4px; }
 .gift-tool { font-size: 64px; line-height: 1; text-align: center; padding: 10px 0 2px; }
+/* ===== 채팅 목록 밀기 ===== */
+.room-swipe { position: relative; overflow: hidden; }
+.room-swipe .room-row { position: relative; z-index: 1; background: var(--bg); touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.room-swipe .rs-left, .room-swipe .rs-right { position: absolute; top: 0; bottom: 0; display: flex; visibility: hidden; }
+.room-swipe .rs-left { left: 0; width: 84px; }
+.room-swipe .rs-right { right: 0; width: 156px; }
+.room-swipe.show-left .rs-left, .room-swipe.show-right .rs-right { visibility: visible; }
+.rs-btn { flex: 1; border: 0; color: #fff; font: inherit; font-size: 12.5px; font-weight: 800; line-height: 1.5; white-space: pre-line; cursor: pointer; }
+.rs-btn.del { background: #FF5A5F; }
+.rs-btn.read { background: #8E9AAF; }
+.rs-btn.mute { background: #F59F00; }
+.room-swipe .room-row.pinned { background-color: var(--bg); background-image: linear-gradient(color-mix(in srgb, var(--primary) 6%, transparent), color-mix(in srgb, var(--primary) 6%, transparent)); }

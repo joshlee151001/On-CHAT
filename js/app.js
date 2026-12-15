@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261214h";
+import { EMOTICONS } from "./emoticons.js?b=20261215a";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -2703,14 +2703,14 @@ function renderRoomMenuToggles(room) {
   const n = schedOf(room.id).length;
   $("menu-schedule").textContent = n ? `⏰ 예약 메시지 (${n}개)` : "⏰ 예약 메시지";
 }
-async function toggleRoomPref(field) {
-  const room = currentRoom;
+async function toggleRoomPref(field, target) {
+  const room = target || currentRoom;
   if (!room) return;
   const on = field === "pinned" ? !isPinned(room) : !isMuted(room);
   const value = field === "pinned" ? (on ? Date.now() : 0) : on;
   // 화면 먼저 바꾸고 저장
   room[field] = { ...(room[field] || {}), [myPhone]: value };
-  renderRoomMenuToggles(room);
+  if (room === currentRoom) renderRoomMenuToggles(room);
   renderRooms();
   try {
     await updateDoc(doc(db, "rooms", room.id), { [`${field}.${myPhone}`]: value });
@@ -6409,9 +6409,108 @@ function renderRooms() {
 
       row.append(makeRoomAvatar(room), info, side);
       row.addEventListener("click", () => openRoom(room.id));
-      return row;
+      return makeSwipe(room, row);
     })
   );
+}
+
+/* ================= 채팅 목록 밀기 ================= */
+// 왼쪽으로 밀면(오른쪽에서 왼쪽) → 오른쪽에 [읽음] [알림 끄기/켜기]
+// 오른쪽으로 밀면(왼쪽에서 오른쪽) → 왼쪽에 [삭제]
+const SW_LEFT = 84;    // 삭제 버튼 너비
+const SW_RIGHT = 156;  // 읽음 + 알림 버튼 너비
+let swOpen = null;     // { id, x } 열려 있는 방 (목록이 새로 그려져도 다시 열어 둠)
+function swSet(wrap, x, animate) {
+  const row = wrap.querySelector(".room-row");
+  row.style.transition = animate ? "transform .22s ease" : "none";
+  row.style.transform = x ? `translateX(${x}px)` : "";
+  wrap.classList.toggle("show-left", x > 0);
+  wrap.classList.toggle("show-right", x < 0);
+  wrap.dataset.x = String(x);
+}
+function swCloseAll(except) {
+  document.querySelectorAll("#room-list .room-swipe").forEach((w) => { if (w !== except && Number(w.dataset.x)) swSet(w, 0, true); });
+  if (!except) swOpen = null;
+}
+function makeSwipe(room, row) {
+  const wrap = el("div", "room-swipe");
+  const left = el("div", "rs-left");
+  const del = el("button", "rs-btn del", "🗑️\n삭제");
+  del.type = "button";
+  del.addEventListener("click", (e) => { e.stopPropagation(); swCloseAll(); leaveRoom(room, true); });
+  left.append(del);
+
+  const right = el("div", "rs-right");
+  const read = el("button", "rs-btn read", "✓\n읽음");
+  read.type = "button";
+  read.addEventListener("click", (e) => { e.stopPropagation(); swCloseAll(); markRoomRead(room); });
+  // 지금 상태에 맞춰서: 알림이 켜져 있으면 "끄기", 꺼져 있으면 "켜기"
+  const mute = el("button", "rs-btn mute", isMuted(room) ? "🔔\n알림 켜기" : "🔕\n알림 끄기");
+  mute.type = "button";
+  mute.addEventListener("click", (e) => { e.stopPropagation(); swCloseAll(); toggleRoomPref("muted", room); });
+  right.append(read, mute);
+
+  wrap.append(left, right, row);
+  wrap.dataset.x = "0";
+
+  let sx = 0, sy = 0, base = 0, x = 0, down = false, decided = false, horiz = false, moved = false, pid = null;
+  row.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    down = true; decided = false; horiz = false; moved = false; pid = e.pointerId;
+    sx = e.clientX; sy = e.clientY;
+    base = x = Number(wrap.dataset.x) || 0;
+  });
+  row.addEventListener("pointermove", (e) => {
+    if (!down || e.pointerId !== pid) return;
+    const mx = e.clientX - sx, my = e.clientY - sy;
+    if (!decided) {
+      if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
+      decided = true;
+      horiz = Math.abs(mx) > Math.abs(my) * 1.2;
+      if (!horiz) return;
+      try { row.setPointerCapture(pid); } catch (err) { /* 괜찮음 */ }
+      swCloseAll(wrap);
+    }
+    if (!horiz) return;
+    moved = true;
+    x = Math.max(-SW_RIGHT - 24, Math.min(SW_LEFT + 24, base + mx));
+    swSet(wrap, x, false);
+  });
+  const end = () => {
+    if (!down) return;
+    down = false;
+    if (!horiz) return;
+    let to = 0;
+    if (x > SW_LEFT * 0.45) to = SW_LEFT;
+    else if (x < -SW_RIGHT * 0.3) to = -SW_RIGHT;
+    swSet(wrap, to, true);
+    swOpen = to ? { id: room.id, x: to } : null;
+  };
+  row.addEventListener("pointerup", end);
+  row.addEventListener("pointercancel", end);
+  // 밀다가 손을 뗀 거면 방 열기 막기, 열려 있으면 탭으로 닫기
+  row.addEventListener("click", (e) => {
+    if (moved) { moved = false; e.stopImmediatePropagation(); return; }
+    if (Number(wrap.dataset.x)) { e.stopImmediatePropagation(); swSet(wrap, 0, true); swOpen = null; }
+  }, true);
+
+  if (swOpen && swOpen.id === room.id) swSet(wrap, swOpen.x, false);
+  return wrap;
+}
+// 목록 바깥을 누르면 열린 것 닫기
+document.addEventListener("pointerdown", (e) => {
+  if (swOpen && !e.target.closest(".room-swipe")) swCloseAll();
+});
+async function markRoomRead(room) {
+  if (!myUnread(room)) return toast("이미 다 읽었어요");
+  room.unread = { ...(room.unread || {}), [myPhone]: 0 };
+  renderRooms();
+  try {
+    await updateDoc(doc(db, "rooms", room.id), { [`lastRead.${myPhone}`]: Date.now(), [`unread.${myPhone}`]: 0 });
+  } catch (err) {
+    console.warn(err);
+    toast("읽음 표시를 하지 못했어요");
+  }
 }
 
 /* ================= 1:1 채팅 시작 ================= */
@@ -6637,9 +6736,10 @@ async function renameCurrentRoom() {
   }
 }
 
-async function leaveCurrentRoom() {
-  const room = currentRoom;
-  if (!confirm("채팅방을 나가면 대화 내용이 모두 사라져요. 나갈까요?")) return;
+async function leaveCurrentRoom() { return leaveRoom(currentRoom, false); }
+async function leaveRoom(room, fromList) {
+  if (!room) return;
+  if (!confirm(fromList ? `'${roomTitle(room)}' 채팅방을 삭제할까요?\n나가게 되고 대화 내용이 모두 사라져요.` : "채팅방을 나가면 대화 내용이 모두 사라져요. 나갈까요?")) return;
 
   const now = Date.now();
   const text = `${nameOf(myPhone)}님이 나갔습니다.`;
@@ -6654,9 +6754,8 @@ async function leaveCurrentRoom() {
   leavingRoomId = room.id;
   try {
     await batch.commit();
-    closeModal("room-menu");
-    closeRoom();
-    toast("채팅방을 나갔어요");
+    if (!fromList || currentRoom === room) { closeModal("room-menu"); closeRoom(); }
+    toast(fromList ? "🗑️ 채팅방을 삭제했어요" : "채팅방을 나갔어요");
   } catch (err) {
     console.error(err);
     toast("나가지 못했어요");
