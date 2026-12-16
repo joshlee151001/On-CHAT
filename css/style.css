@@ -1519,3 +1519,4 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 .rs-btn.read { background: #8E9AAF; }
 .rs-btn.mute { background: #F59F00; }
 .room-swipe .room-row.pinned { background-color: var(--bg); background-image: linear-gradient(color-mix(in srgb, var(--primary) 6%, transparent), color-mix(in srgb, var(--primary) 6%, transparent)); }
+.call-hint { margin: 14px auto 0; max-width: 300px; padding: 12px 14px; border-radius: 14px; background: rgba(0,0,0,.28); color: #fff; font-size: 13.5px; font-weight: 600; line-height: 1.55; text-align: left; }

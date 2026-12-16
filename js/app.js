@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261215a";
+import { EMOTICONS } from "./emoticons.js?b=20261216a";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -2758,7 +2758,9 @@ $("menu-album").addEventListener("click", async () => {
   }
 });
 
-/* ================= 예약 메시지 (이 폰에서 보냄) ================= */
+/* ================= 예약 메시지 =================
+ * 알림 서버가 있으면 서버에 맡겨서 앱을 꺼도 보내져요(srv: true). 서버에 못 맡기면 예전처럼 이 폰에서 보냄.
+ */
 function schedKey() { return "onchat-sched-" + myPhone; }
 function schedAll() {
   try { const v = JSON.parse(localStorage.getItem(schedKey()) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; }
@@ -2766,7 +2768,7 @@ function schedAll() {
 function schedSave(list) {
   try { localStorage.setItem(schedKey(), JSON.stringify(list)); } catch (e) { toast("저장 공간이 부족해요"); }
 }
-function schedOf(roomId) { return schedAll().filter((x) => x.roomId === roomId).sort((a, b) => a.at - b.at); }
+function schedOf(roomId) { return schedAll().filter((x) => x.roomId === roomId && !(x.srv && x.at <= Date.now())).sort((a, b) => a.at - b.at); }
 function fmtWhen(t) {
   return new Date(t).toLocaleString("ko-KR", { month: "numeric", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
 }
@@ -2788,12 +2790,13 @@ function renderSchedList() {
     ...list.map((x) => {
       const row = el("div", "pick-row sched-item");
       const name = el("div", "name");
-      name.append(x.text, el("div", "note", "⏰ " + fmtWhen(x.at)));
+      name.append(x.text, el("div", "note", "⏰ " + fmtWhen(x.at) + (x.srv ? " · 앱을 꺼도 보내져요" : " · 이 폰에서 온챗이 켜져 있어야 보내져요")));
       const del = el("button", "btn sm ghost", "취소");
       del.type = "button";
-      del.addEventListener("click", () => {
+      del.addEventListener("click", async () => {
         schedSave(schedAll().filter((y) => y.id !== x.id));
         renderSchedList(); renderSchedBar();
+        if (x.srv) { try { await pushApi("/unschedule", { id: x.id }); } catch (e) { /* 괜찮음 */ } }
         toast("예약을 취소했어요");
       });
       row.append(name, del);
@@ -2813,7 +2816,7 @@ function openSched() {
 }
 $("menu-schedule").addEventListener("click", openSched);
 $("sched-bar").addEventListener("click", openSched);
-$("sched-form").addEventListener("submit", (e) => {
+$("sched-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!currentRoom) return;
   const text = $("sched-text").value.trim().slice(0, 2000);
@@ -2822,20 +2825,45 @@ $("sched-form").addEventListener("submit", (e) => {
   if (!at || isNaN(at)) return toast("보낼 시간을 골라 주세요");
   if (at < Date.now() + 30000) return toast("지금보다 나중 시간으로 골라 주세요");
   if (at > Date.now() + 366 * 86400000) return toast("1년 안으로 골라 주세요");
+  const item = { id: "s" + Date.now() + Math.random().toString(36).slice(2, 6), roomId: currentRoom.id, text, at };
+  // 서버에 맡기기 (앱을 꺼도 보내지게)
+  let srv = false;
+  const btn = e.submitter || $("sched-form").querySelector('button[type="submit"]');
+  if (btn) btn.disabled = true;
+  try {
+    const u = auth.currentUser;
+    if (PUSH_URL && u && u.refreshToken) {
+      const res = await pushApi("/schedule", { ...item, refresh: u.refreshToken, appUrl: location.origin + location.pathname });
+      srv = !!(res && res.ok);
+    }
+  } catch (err) { console.warn(err); }
+  if (btn) btn.disabled = false;
   const list = schedAll();
-  list.push({ id: "s" + Date.now() + Math.random().toString(36).slice(2, 6), roomId: currentRoom.id, text, at });
+  list.push({ ...item, srv });
   schedSave(list);
   $("sched-text").value = "";
   renderSchedList(); renderSchedBar();
-  toast(`⏰ ${fmtWhen(at)}에 보낼게요`);
+  toast(srv ? `⏰ ${fmtWhen(at)}에 보낼게요 (앱을 꺼도 보내져요)` : `⏰ ${fmtWhen(at)}에 보낼게요 (이 폰에서 온챗이 켜져 있어야 해요)`);
 });
 let schedBusy = false;
 async function runScheduled() {
   if (schedBusy || !myPhone || !roomsLoaded) return;
-  const due = schedAll().filter((x) => x.at <= Date.now());
-  if (!due.length) return;
+  // 서버에 맡긴 건: 시간 지나고 3분이 넘었는데도 서버에 남아 있으면(서버 1분 자동 실행이 꺼져 있는 등) 이 폰이 대신 보냄
+  const srvDue = schedAll().filter((x) => x.srv && x.at + 180000 <= Date.now());
+  const due = schedAll().filter((x) => !x.srv && x.at <= Date.now());
+  if (!due.length && !srvDue.length) return;
   schedBusy = true;
   try {
+    for (const x of srvDue) {
+      let removed = false;
+      try {
+        const res = await pushApi("/unschedule", { id: x.id });
+        if (res && res.ok) removed = !!(await res.json()).removed;
+        else continue; // 서버에 못 물어봄 → 다음에 다시
+      } catch (err) { continue; }
+      schedSave(schedAll().filter((y) => y.id !== x.id));
+      if (removed) due.push(x);   // 서버가 아직 안 보냄 → 여기서 보냄
+    }
     // 먼저 목록에서 빼고 보냄 (두 번 보내지 않게). 못 보내면 "못 보낸 메시지"로 남아 자동 재전송
     const ids = new Set(due.map((x) => x.id));
     schedSave(schedAll().filter((x) => !ids.has(x.id)));
@@ -5455,6 +5483,10 @@ async function pushDiag(extraDelay) {
       if (extraDelay) add(null, `${extraDelay}초 뒤에 알림을 한 번 더 보내요. 지금 앱을 끄고 기다려 보세요!`);
     }
   } catch (e) { add(false, "서버 테스트 오류: " + (e && e.message)); }
+  try {
+    await iceServers();
+    add(iceHasTurn, iceHasTurn ? "통화 중계 서버(TURN): 켜져 있음 → 데이터·차 안에서도 통화돼요" : "통화 중계 서버(TURN): 꺼져 있음 → 와이파이가 아니면 톡챗·비디오챗이 안 될 수 있어요");
+  } catch (e) { /* 괜찮음 */ }
   if (lastNotify) {
     const d = lastNotify;
     add(d.status === 200 && d.sent > 0, `내가 마지막으로 보낸 메시지(${timeAgo(d.at)}): 서버 응답 ${d.status}, ${d.sent}대에 보냄`);
@@ -5595,7 +5627,7 @@ setTimeout(renderPushSettings, 0); // 아래쪽 설정(서비스 워커)이 준�
 // 메시지 보낸 뒤: 받는 사람들 폰으로 알림 보내 달라고 서버에 부탁 (실패해도 채팅엔 영향 없음)
 function requestPush(roomId, room, kind) {
   if (!PUSH_URL) return;
-  const skip = kind === "call" ? [] : ((room && room.members) || []).filter((p) => {
+  const skip = kind === "call" || kind === "video" ? [] : ((room && room.members) || []).filter((p) => {
     if (p === myPhone) return false;
     if (room.muted && room.muted[p]) return true; // 그 사람이 이 방 알림을 끔
     const pr = presence.get(p);
@@ -5975,7 +6007,7 @@ function openProfile(user, isMe) {
         startCall(user.phone);
       });
       actions.append(talk);
-      const vid = el("button", "btn ghost", "영상통화");
+      const vid = el("button", "btn ghost", "비디오챗");
       vid.addEventListener("click", async () => {
         closeModal("profile-modal");
         await openDm(user);
@@ -8501,6 +8533,17 @@ function talkSupported() {
 }
 
 // 연결 도우미 서버 목록 (알림 서버에 중계(TURN)가 설정돼 있으면 그것도 씀)
+// 중계가 없으면: 같은 와이파이·집 인터넷끼리는 되지만, 데이터(LTE/5G)·차 안·학교 와이파이에선 연결이 자주 막혀요
+let iceHasTurn = false;
+function onCellular() {
+  const cn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  return !!(cn && cn.type === "cellular");
+}
+function failHint(c) {
+  if (!iceHasTurn) return "📶 와이파이가 아닌 곳(데이터·차 안)에서는 '중계 서버'가 있어야 연결되는데, 지금은 중계 서버가 꺼져 있어요. 둘 다 와이파이에 연결하면 될 수 있어요.";
+  if (onCellular()) return "📶 데이터(LTE/5G) 신호가 약해서 연결하지 못했어요. 와이파이에 연결하거나 신호가 좋은 곳에서 다시 걸어 보세요.";
+  return "📶 인터넷 연결이 불안정해서 연결하지 못했어요. 와이파이나 데이터 상태를 확인해 주세요.";
+}
 async function iceServers() {
   const base = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
   if (!PUSH_URL) return base;
@@ -8509,7 +8552,9 @@ async function iceServers() {
     if (res && res.ok) {
       const j = await res.json();
       if (Array.isArray(j.iceServers) && j.iceServers.length) {
-        return j.iceServers.map((sv) => ({ ...sv, urls: [].concat(sv.urls).filter((u) => !/:53(\?|$)/.test(u)) }));
+        const list = j.iceServers.map((sv) => ({ ...sv, urls: [].concat(sv.urls).filter((u) => !/:53(\?|$)/.test(u)) }));
+        iceHasTurn = list.some((sv) => sv.urls.some((u) => /^turns?:/.test(u)));
+        return list;
       }
     }
   } catch (e) { /* 기본값으로 */ }
@@ -8522,7 +8567,7 @@ function showCallScreen() {
   paintAvatar($("call-avatar"), u);
   $("call-name").textContent = u.nickname;
   $("call-screen").classList.toggle("video", !!call.video);
-  $("call-brand").textContent = call.video ? "VIDEOCHAT · 영상통화" : "TALKCHAT · 톡챗";
+  $("call-brand").textContent = call.video ? "VIDEOCHAT · 비디오챗" : "TALKCHAT · 톡챗";
   if (call.video && call.stream) {
     $("call-local").srcObject = call.stream;
     $("call-local").classList.add("mirror");
@@ -8546,9 +8591,9 @@ function renderCallScreen() {
   $("call-cam").classList.toggle("on", !!call.camOff);
   $("call-flip").classList.toggle("hidden", incoming || !call.video);
   $("call-screen").classList.toggle("has-remote", !!call.remoteVideo && call.state === "connected");
-  const kind = call.video ? "영상통화" : "톡챗";
+  const kind = call.video ? "비디오챗" : "톡챗";
   let status = "";
-  if (call.state === "ringing") status = call.role === "caller" ? `${kind} 거는 중...` : `${kind}가 왔어요`;
+  if (call.state === "ringing") status = call.role === "caller" ? `${kind} 거는 중...` : `${kind}이 왔어요`;
   else if (call.state === "connecting") status = "연결 중...";
   else if (call.state === "connected") status = formatDuration(Date.now() - call.connectedAt);
   $("call-status").textContent = status;
@@ -8681,15 +8726,8 @@ function markConnected() {
   call.tick = setInterval(renderCallScreen, 1000);
   renderCallScreen();
   const c = call;
-  // 새 방식(setSinkId)이 되는 폰: 수화기 장치를 찾았으면 그걸로 바로 정하고 끝
-  if (canSink()) {
-    findReceiver().then((rid) => {
-      if (call !== c) return;
-      if (rid || c.speaker) { applySpeaker(); renderCallScreen(); }
-      else oldSpeakerFix(c);
-    });
-    return;
-  }
+  // 비디오챗은 처음부터 스피커, 톡챗은 수화기로 맞춤
+  if (c.speaker) { applySpeaker(); renderCallScreen(); return; }
   oldSpeakerFix(c);
 }
 // 예전 방식: 아이폰은 처음에 소리를 큰 스피커로 내보내는 경우가 있음
@@ -8724,51 +8762,74 @@ async function findReceiver() {
   } catch (e) { receiverId = ""; }
   return receiverId;
 }
+// 스피커 켜기
+// · 아이폰은 상대 소리(WebRTC)를 담은 <audio> 에 setSinkId 를 해도 무시해요(iOS 26 버그).
+//   그래서 상대 소리를 Web Audio 로 한 번 옮겨 담은 "중계 <audio>"(call-relay)를 만들고, 거기에 setSinkId('') 를 해요.
+// · setSinkId 가 없는 폰(예전 아이폰 등)은 예전처럼 Web Audio 로 바로 내보내요.
+// 스피커 끄기(수화기): 중계를 치우고 원래 <audio> 로 돌아가요. 통화 중 아이폰 기본 출력이 수화기예요.
+function relayEl() {
+  let r = document.getElementById("call-relay");
+  if (!r) {
+    r = document.createElement("audio");
+    r.id = "call-relay";
+    r.autoplay = true;
+    r.setAttribute("playsinline", "");
+    document.body.append(r);
+  }
+  return r;
+}
+function stopRelay(c) {
+  if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } c.spk = null; }
+  if (c.relayDest) { c.relayDest = null; }
+  const r = document.getElementById("call-relay");
+  if (r) { r.pause(); r.srcObject = null; }
+}
+function ensureCtx() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (audioCtx) { clearTimeout(audioSleepTimer); audioCtx.resume().catch(() => {}); }
+  return audioCtx;
+}
 async function applySpeaker() {
   const c = call;
   if (!c) return;
   const a = $("call-audio");
-  if (canSink()) {
-    const rid = await findReceiver();
-    if (call !== c) return;
-    if (c.speaker || rid) {
-      if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } c.spk = null; }
-      a.muted = false;
-      try {
-        await a.setSinkId(c.speaker ? "" : rid);
-        a.play().catch(() => {});
-        c.sinkOk = true;
-        return;
-      } catch (e) { console.warn("setSinkId 실패", e); }
-    }
-  }
-  if (c.speaker && c.remote) {
-    if (!audioCtx) {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) audioCtx = new Ctx();
-    }
-    if (!audioCtx) return;
-    clearTimeout(audioSleepTimer);
-    audioCtx.resume().catch(() => {});
-    if (!c.spk) {
-      try {
-        c.spk = audioCtx.createMediaStreamSource(c.remote);
-        c.spk.connect(audioCtx.destination);
-      } catch (e) {
-        c.spk = null;
-        return;
-      }
-    }
-    a.muted = true;
-  } else {
-    if (c.spk) {
-      try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ }
-      c.spk = null;
-    }
+  if (!c.speaker || !c.remote) {
+    stopRelay(c);
     a.muted = false;
     a.play().catch(() => {});
     sleepAudioSoon();
+    c.route = "earpiece";
+    return;
   }
+  const ctx = ensureCtx();
+  if (!ctx) return;
+  // 크롬은 상대 소리를 어떤 <audio> 에든 틀고 있어야 Web Audio 로 소리가 나와요 → 원래 것은 틀어 두고 소리만 끔
+  a.muted = true;
+  a.play().catch(() => {});
+  if (!c.spk) {
+    try { c.spk = ctx.createMediaStreamSource(c.remote); } catch (e) { c.spk = null; a.muted = false; return; }
+  }
+  try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ }
+  if (canSink() && ctx.createMediaStreamDestination) {
+    try {
+      if (!c.relayDest) c.relayDest = ctx.createMediaStreamDestination();
+      c.spk.connect(c.relayDest);
+      const r = relayEl();
+      if (r.srcObject !== c.relayDest.stream) r.srcObject = c.relayDest.stream;
+      await r.setSinkId("");
+      await r.play();
+      c.route = "relay";
+      return;
+    } catch (e) {
+      console.warn("중계 스피커 실패 → 예전 방식", e);
+      try { c.spk.disconnect(); } catch (err) { /* 괜찮음 */ }
+    }
+  }
+  c.spk.connect(ctx.destination);
+  c.route = "webaudio";
 }
 
 function camConstraints(facing) {
@@ -8822,7 +8883,7 @@ async function startCall(partner, video = false) {
   const ref = doc(collection(db, "calls"));
   const roomId = [myPhone, partner].sort().join("_");
   call = { id: ref.id, role: "caller", partner, roomId, stream, state: "ringing", stops: [], muted: false, startedAt: Date.now(), video: withCam, facing: "user" };
-  if (withCam) { call.speaker = true; call.userSpeaker = true; } // 영상통화는 처음부터 스피커
+  if (withCam) { call.speaker = true; call.userSpeaker = true; } // 비디오챗은 처음부터 스피커
   const c = call;
   showCallScreen();
   playTones("back");
@@ -8843,7 +8904,7 @@ async function startCall(partner, video = false) {
     });
     c.docReady = true;
     c.outbox.splice(0).forEach((cand) => sendCandidate(c, cand));
-    requestPush(roomId, { members: [myPhone, partner] }, "call");
+    requestPush(roomId, { members: [myPhone, partner] }, withCam ? "video" : "call");
     listenCandidates();
     c.stops.push(
       onSnapshot(ref, async (snap) => {
@@ -8989,6 +9050,7 @@ function finishCall(reason, byMe = false) {
   if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } }
   a.srcObject = null;
   a.muted = false;
+  stopRelay(c);
   $("call-remote").srcObject = null;
   $("call-local").srcObject = null;
   $("call-screen").classList.remove("has-remote");
@@ -9003,12 +9065,16 @@ function finishCall(reason, byMe = false) {
     busy: "상대가 통화 중이었어요",
     failed: talked ? `톡챗 ${formatDuration(talked)}` : "톡챗 연결에 실패했어요",
   }[reason] || "톡챗이 끊겼어요";
-  const shown = c.video ? msg.replace(/톡챗/g, "영상통화") : msg;
+  const shown = c.video ? msg.replace(/톡챗/g, "비디오챗") : msg;
+  // 연결 실패: 와이파이가 아닌 곳(데이터, 차 안 등)이 원인인지 알려 줌
+  const hint = reason === "failed" && !talked ? failHint(c) : "";
+  $("call-hint").textContent = hint;
+  $("call-hint").classList.toggle("hidden", !hint);
 
-  $("call-status").textContent = c.role === "callee" && reason === "missed" ? (c.video ? "부재중 영상통화" : "부재중 톡챗") : shown;
+  $("call-status").textContent = c.role === "callee" && reason === "missed" ? (c.video ? "부재중 비디오챗" : "부재중 톡챗") : shown;
   $("call-screen").classList.remove("ringing");
   ["call-accept", "call-decline", "call-hang", "call-mute", "call-speaker", "call-cam", "call-flip"].forEach((id) => $(id).classList.add("hidden"));
-  setTimeout(() => { if (!call) $("call-screen").classList.add("hidden"); }, 1200);
+  setTimeout(() => { if (!call) { $("call-screen").classList.add("hidden"); $("call-hint").classList.add("hidden"); } }, hint ? 7000 : 1200);
 
   // 통화 기록은 건 사람이 채팅방에 남김
   if (c.role === "caller") logCall(c, (c.video ? "📹 " : "📞 ") + shown);
