@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261216a";
+import { EMOTICONS } from "./emoticons.js?b=20261216c";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -8569,9 +8569,8 @@ function showCallScreen() {
   $("call-screen").classList.toggle("video", !!call.video);
   $("call-brand").textContent = call.video ? "VIDEOCHAT · 비디오챗" : "TALKCHAT · 톡챗";
   if (call.video && call.stream) {
-    $("call-local").srcObject = call.stream;
-    $("call-local").classList.add("mirror");
-    $("call-local").play().catch(() => {});
+    const vt = call.stream.getVideoTracks()[0];
+    if (vt) showLocalVideo(vt, call.facing || "user");
   }
   renderCallScreen();
   $("call-screen").classList.remove("hidden");
@@ -8717,6 +8716,7 @@ async function flushCandidates() {
 }
 
 function markConnected() {
+  if (call && call.pc && call.video) boostVideo(call.pc);
   if (!call || call.state === "connected") return;
   stopTones();
   call.state = "connected";
@@ -8781,8 +8781,23 @@ function relayEl() {
 function stopRelay(c) {
   if (c.spk) { try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ } c.spk = null; }
   if (c.relayDest) { c.relayDest = null; }
+  // 중계 <audio> 는 버리지 않고(스피커로 정해 둔 길 유지) 잠깐 멈춤
   const r = document.getElementById("call-relay");
-  if (r) { r.pause(); r.srcObject = null; }
+  if (r) r.pause();
+}
+// 손가락으로 누른 순간에 스피커 길을 미리 만들어 둠 (사파리는 누르지 않고 setSinkId 를 부르면 소리가 느려지는 버그가 있음)
+let relayPrimed = false;
+function primeRelay() {
+  if (!canSink()) return;
+  const ctx = ensureCtx();
+  if (!ctx || !ctx.createMediaStreamDestination) return;
+  try {
+    if (!primeRelay.dest) primeRelay.dest = ctx.createMediaStreamDestination();
+    const r = relayEl();
+    if (r.srcObject !== primeRelay.dest.stream) r.srcObject = primeRelay.dest.stream;
+    r.setSinkId("").then(() => { relayPrimed = true; }).catch(() => {});
+    r.play().catch(() => {});
+  } catch (e) { /* 괜찮음 */ }
 }
 function ensureCtx() {
   if (!audioCtx) {
@@ -8792,7 +8807,7 @@ function ensureCtx() {
   if (audioCtx) { clearTimeout(audioSleepTimer); audioCtx.resume().catch(() => {}); }
   return audioCtx;
 }
-async function applySpeaker() {
+async function applySpeaker(gesture = false) {
   const c = call;
   if (!c) return;
   const a = $("call-audio");
@@ -8813,14 +8828,15 @@ async function applySpeaker() {
     try { c.spk = ctx.createMediaStreamSource(c.remote); } catch (e) { c.spk = null; a.muted = false; return; }
   }
   try { c.spk.disconnect(); } catch (e) { /* 괜찮음 */ }
-  if (canSink() && ctx.createMediaStreamDestination) {
+  if (canSink() && ctx.createMediaStreamDestination && (gesture || relayPrimed)) {
     try {
-      if (!c.relayDest) c.relayDest = ctx.createMediaStreamDestination();
+      if (!primeRelay.dest) primeRelay.dest = ctx.createMediaStreamDestination();
+      c.relayDest = primeRelay.dest;
       c.spk.connect(c.relayDest);
       const r = relayEl();
       if (r.srcObject !== c.relayDest.stream) r.srcObject = c.relayDest.stream;
-      await r.setSinkId("");
-      await r.play();
+      if (gesture || !relayPrimed) { await r.setSinkId(""); relayPrimed = true; }
+      r.play().catch(() => {});
       c.route = "relay";
       return;
     } catch (e) {
@@ -8832,8 +8848,24 @@ async function applySpeaker() {
   c.route = "webaudio";
 }
 
+// 화질: 1280×720(HD), 초당 30장. 인터넷이 느리면 WebRTC 가 알아서 낮춰요
 function camConstraints(facing) {
-  return { facingMode: facing || "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } };
+  return { facingMode: facing || "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
+}
+// 영상 보내는 속도 상한 (너무 낮으면 흐릿해서 2.5Mbps 까지 허용)
+function boostVideo(pc) {
+  try {
+    pc.getSenders().forEach((sd) => {
+      if (!sd.track || sd.track.kind !== "video") return;
+      const prm = sd.getParameters();
+      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
+      prm.encodings[0].maxBitrate = 2500000;
+      prm.encodings[0].maxFramerate = 30;
+      prm.degradationPreference = "balanced";
+      sd.setParameters(prm).catch(() => {});
+      try { sd.track.contentHint = "motion"; } catch (e) { /* 괜찮음 */ }
+    });
+  } catch (e) { /* 괜찮음 */ }
 }
 async function getMic(video) {
   // 아이폰(iOS 17+): 통화용 소리 설정 (기본은 수화기)
@@ -8876,6 +8908,7 @@ async function startCall(partner, video = false) {
   if (!partner || partner === myPhone) return;
   if (blocked.has(partner)) return toast("차단한 사람에게는 톡챗을 걸 수 없어요");
   unlockAudio();
+  primeRelay();
   keepAwake(true);
   const stream = await getMic(video);
   if (!stream) return;
@@ -8984,6 +9017,7 @@ async function acceptCall() {
   const c = call;
   if (!c || c.role !== "callee" || c.state !== "ringing") return;
   stopTones();
+  primeRelay();
   keepAwake(true);
   c.state = "connecting";
   renderCallScreen();
@@ -8993,7 +9027,7 @@ async function acceptCall() {
   c.stream = stream;
   if (c.video) {
     c.speaker = true; c.userSpeaker = true;
-    if (stream.getVideoTracks().length) { $("call-local").srcObject = stream; $("call-local").classList.add("mirror"); $("call-local").play().catch(() => {}); }
+    if (stream.getVideoTracks().length) showLocalVideo(stream.getVideoTracks()[0], c.facing || "user");
     else c.camOff = true;
   }
   try {
@@ -9108,21 +9142,71 @@ $("call-cam").addEventListener("click", () => {
   renderCallScreen();
 });
 // 앞/뒤 카메라 바꾸기
+// · 갤럭시(안드로이드)는 카메라 두 개를 동시에 못 켜요 → 지금 카메라를 먼저 끄고 새 카메라를 켬
+//   (예전엔 켜 둔 채로 새 카메라를 열어서 갤럭시에서 실패했음)
+// · facingMode 를 "꼭(exact)"으로 먼저 부탁하고, 안 되면 카메라 이름(back/front/후면/전면)으로 찾음
+async function openCamera(facing, notId) {
+  const md = navigator.mediaDevices;
+  const base = camConstraints(facing);
+  delete base.facingMode;
+  try {
+    return await md.getUserMedia({ video: { ...base, facingMode: { exact: facing } }, audio: false });
+  } catch (e) {
+    if (e && e.name === "NotReadableError") throw e;   // 카메라를 다른 데서 쓰는 중
+  }
+  try {
+    const cams = (await md.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    const want = facing === "environment" ? /back|rear|environment|후면|world/i : /front|user|전면|facetime|selfie/i;
+    const hit = cams.find((d) => want.test(d.label) && d.deviceId !== notId)
+      || (cams.length === 2 ? cams.find((d) => d.deviceId && d.deviceId !== notId) : null);
+    if (hit) return await md.getUserMedia({ video: { ...base, deviceId: { exact: hit.deviceId } }, audio: false });
+  } catch (e) {
+    if (e && e.name === "NotReadableError") throw e;
+  }
+  return md.getUserMedia({ video: camConstraints(facing), audio: false });
+}
+function showLocalVideo(track, facing) {
+  const v = $("call-local");
+  v.srcObject = null;                       // 같은 걸 다시 넣으면 화면이 안 바뀌는 폰이 있어서 비웠다가 새로
+  v.srcObject = new MediaStream([track]);
+  v.classList.toggle("mirror", facing === "user");
+  v.play().catch(() => {});
+}
 $("call-flip").addEventListener("click", async () => {
   const c = call;
-  if (!c || !c.stream || !c.pc) return;
-  c.facing = c.facing === "environment" ? "user" : "environment";
+  if (!c || !c.stream || !c.pc || c.flipping) return;
+  // 영상을 보내는 칸 (받는 쪽 트랙으로 찾아서, 보내는 트랙이 비어 있어도 찾을 수 있게)
+  const tr = c.pc.getTransceivers().find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === "video");
+  const sender = (tr && tr.sender) || c.pc.getSenders().find((x) => x.track && x.track.kind === "video");
+  if (!sender) return toast("카메라가 켜져 있지 않아서 바꿀 수 없어요");
+  c.flipping = true;
+  $("call-flip").disabled = true;
+  const want = c.facing === "environment" ? "user" : "environment";
+  const olds = c.stream.getVideoTracks();
+  const oldId = olds[0] && olds[0].getSettings ? olds[0].getSettings().deviceId : "";
+  olds.forEach((t) => { t.stop(); c.stream.removeTrack(t); });   // 먼저 끄기
+  let s2 = null, got = want;
   try {
-    const s2 = await navigator.mediaDevices.getUserMedia({ video: camConstraints(c.facing), audio: false });
+    s2 = await openCamera(want, oldId);
+  } catch (e) {
+    console.warn("카메라 전환 실패", e);
+    try { s2 = await openCamera(c.facing, ""); got = c.facing; } catch (e2) { console.warn(e2); }
+    toast(s2 ? "다른 카메라를 켜지 못했어요" : "카메라를 다시 켜지 못했어요");
+  }
+  if (call !== c) { if (s2) s2.getTracks().forEach((t) => t.stop()); return; }
+  if (s2) {
     const nt = s2.getVideoTracks()[0];
-    const sender = c.pc.getSenders().find((x) => x.track && x.track.kind === "video");
-    if (sender) await sender.replaceTrack(nt);
-    c.stream.getVideoTracks().forEach((t) => { c.stream.removeTrack(t); t.stop(); });
-    c.stream.addTrack(nt);
     nt.enabled = !c.camOff;
-    $("call-local").srcObject = c.stream;
-    $("call-local").classList.toggle("mirror", c.facing === "user");
-  } catch (e) { console.warn(e); toast("카메라를 바꾸지 못했어요"); }
+    try { await sender.replaceTrack(nt); } catch (e) { console.warn(e); }
+    c.stream.addTrack(nt);
+    c.facing = got;
+    showLocalVideo(nt, got);
+  } else {
+    c.camOff = true;
+    renderCallScreen();
+  }
+  c.flipping = false;
+  $("call-flip").disabled = false;
 });
 $("call-accept").addEventListener("click", acceptCall);
 $("call-decline").addEventListener("click", declineCall);
@@ -9131,7 +9215,7 @@ $("call-speaker").addEventListener("click", () => {
   if (!call) return;
   call.userSpeaker = true;
   call.speaker = !call.speaker;
-  applySpeaker();
+  applySpeaker(true);
   renderCallScreen();
 });
 $("call-mute").addEventListener("click", () => {
