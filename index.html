@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261216c">
+  <link rel="stylesheet" href="css/style.css?b=20261216e">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -221,6 +221,9 @@
         </button>
         <div id="creator-section" class="hidden">
           <div class="section-title">제작자 전용</div>
+          <button id="gift-ac-row" class="setting-row">
+            <span>🖱️ 오토클리커 선물하기<small class="setting-sub">닉네임으로 찾아서 오토클리커를 주거나 뺏어요</small></span> <span class="setting-value">›</span>
+          </button>
           <button id="ac-row" class="setting-row">
             <span>🖱️ 오토클리커<small class="setting-sub">정한 곳을 자동으로 계속 눌러요 (테스트용)</small></span> <span class="setting-value">›</span>
           </button>
@@ -511,7 +514,7 @@
     <div id="gift-modal" class="overlay hidden">
       <div class="sheet scroll">
         <div class="sheet-head">
-          <h3>🎁 이모티콘 선물하기</h3>
+          <h3 id="gift-title">🎁 이모티콘 선물하기</h3>
           <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <label class="field-label" for="gift-pack">선물할 이모티콘</label>
@@ -1172,6 +1175,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261216c"></script>
+  <script type="module" src="js/app.js?b=20261216e"></script>
 </body>
 </html>

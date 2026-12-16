@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261216c";
+import { EMOTICONS } from "./emoticons.js?b=20261216e";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1202,6 +1202,7 @@ function startGifts(phone) {
     if (!first) {
       for (const id of Object.keys(next)) {
         if (next[id] && !giftPacks[id] && EMOTICONS[id]) toast(`🎁 ${EMOTICONS[id].name} 이모티콘을 선물받았어요!`);
+        if (next[id] && !giftPacks[id] && GIFT_TOOLS[id]) toast(`🎁 ${GIFT_TOOLS[id].name} 기능을 선물받았어요! 설정 → 앱에서 쓸 수 있어요`);
       }
     }
     first = false;
@@ -1225,7 +1226,7 @@ function paintGiftPreview() {
   $("gift-preview").replaceChildren(...Object.keys(pack.items).slice(0, 8).map((k) => emoticonImg(id + "/" + k)));
   $("gift-results").replaceChildren();
 }
-function openGift() {
+function openGift(preset) {
   if (!creatorMode) return;
   const sel = $("gift-pack");
   if (!sel.childElementCount) {
@@ -1244,12 +1245,16 @@ function openGift() {
     }
     sel.addEventListener("change", paintGiftPreview);
   }
+  // 설정의 "오토클리커 선물하기" 로 열면 오토클리커가 골라진 채로
+  if (typeof preset === "string" && [...sel.options].some((o) => o.value === preset)) sel.value = preset;
+  $("gift-title").textContent = typeof preset === "string" && GIFT_TOOLS[preset] ? `🎁 ${GIFT_TOOLS[preset].name} 선물하기` : "🎁 선물하기";
   paintGiftPreview();
   $("gift-nick").value = "";
   openModal("gift-modal");
   setTimeout(() => $("gift-nick").focus(), 80);
 }
-$("gift-row").addEventListener("click", openGift);
+$("gift-row").addEventListener("click", () => openGift());
+$("gift-ac-row").addEventListener("click", () => openGift("autoclick"));
 
 async function setGift(u, on, row) {
   try {
@@ -9006,6 +9011,9 @@ async function showIncoming(id, data) {
       if (call !== c || !snap.exists()) return;
       const d = snap.data();
       if (d.state === "ended") finishCall(d.reason === "failed" ? "failed" : "ended");
+      // 같은 계정의 다른 기기(폰/컴퓨터)에서 받거나 거절하면 여기는 조용히 닫기
+      else if (c.state === "ringing" && !c.acceptingHere && (d.state === "accepted" || d.state === "declined" || d.state === "busy"))
+        finishCall(d.state === "accepted" ? "elsewhere" : "elsewhereNo");
     })
   );
   c.ringTimer = setTimeout(() => {
@@ -9016,6 +9024,16 @@ async function showIncoming(id, data) {
 async function acceptCall() {
   const c = call;
   if (!c || c.role !== "callee" || c.state !== "ringing") return;
+  c.acceptingHere = true;
+  // 다른 기기에서 먼저 받았는지 확인
+  try {
+    const cur = await getDoc(doc(db, "calls", c.id));
+    if (call !== c) return;
+    if (!cur.exists() || cur.data().state !== "ringing") {
+      const st = cur.exists() ? cur.data().state : "ended";
+      return finishCall(st === "accepted" ? "elsewhere" : st === "declined" ? "elsewhereNo" : "ended");
+    }
+  } catch (e) { /* 확인 못 하면 그냥 받기 */ }
   stopTones();
   primeRelay();
   keepAwake(true);
@@ -9054,6 +9072,7 @@ async function acceptCall() {
 async function declineCall() {
   const c = call;
   if (!c) return;
+  c.acceptingHere = true; // 내가 거절한 거라 '다른 기기' 안내 안 띄움
   updateDoc(doc(db, "calls", c.id), { state: "declined", endedAt: Date.now() }).catch(() => {});
   finishCall("declined", true);
 }
@@ -9098,6 +9117,8 @@ function finishCall(reason, byMe = false) {
     declined: "부재중 톡챗",
     busy: "상대가 통화 중이었어요",
     failed: talked ? `톡챗 ${formatDuration(talked)}` : "톡챗 연결에 실패했어요",
+    elsewhere: "다른 기기에서 받았어요",
+    elsewhereNo: "다른 기기에서 거절했어요",
   }[reason] || "톡챗이 끊겼어요";
   const shown = c.video ? msg.replace(/톡챗/g, "비디오챗") : msg;
   // 연결 실패: 와이파이가 아닌 곳(데이터, 차 안 등)이 원인인지 알려 줌
@@ -9108,7 +9129,8 @@ function finishCall(reason, byMe = false) {
   $("call-status").textContent = c.role === "callee" && reason === "missed" ? (c.video ? "부재중 비디오챗" : "부재중 톡챗") : shown;
   $("call-screen").classList.remove("ringing");
   ["call-accept", "call-decline", "call-hang", "call-mute", "call-speaker", "call-cam", "call-flip"].forEach((id) => $(id).classList.add("hidden"));
-  setTimeout(() => { if (!call) { $("call-screen").classList.add("hidden"); $("call-hint").classList.add("hidden"); } }, hint ? 7000 : 1200);
+  const quick = reason === "elsewhere" || reason === "elsewhereNo";
+  setTimeout(() => { if (!call) { $("call-screen").classList.add("hidden"); $("call-hint").classList.add("hidden"); } }, hint ? 7000 : quick ? 700 : 1200);
 
   // 통화 기록은 건 사람이 채팅방에 남김
   if (c.role === "caller") logCall(c, (c.video ? "📹 " : "📞 ") + shown);
