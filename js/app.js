@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261217a";
+import { EMOTICONS } from "./emoticons.js?b=20261217c";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -5172,19 +5172,70 @@ renderNotifySettings();
 // 알림 소리 "띵-동" (파일 없이 브라우저에서 직접 만듦)
 let audioCtx = null;
 function unlockAudio() {
-  // 브라우저는 사용자가 한 번 누르기 전엔 소리를 막아서, 첫 터치 때 준비해 둠
-  if (!audioCtx) {
+  // 브라우저는 사용자가 한 번 누르기 전엔 소리를 막아서, 누를 때마다 준비해 둠
+  // (예전엔 처음 한 번만 했는데, 아이폰은 앱을 내렸다 올리면 소리가 'interrupted'(멈춤)로 바뀌어서
+  //  그 뒤로 알림 소리가 안 났음 → 누를 때마다 살아 있는지 확인)
+  if (!audioCtx || audioCtx.state === "closed") {
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (Ctx) audioCtx = new Ctx();
+    if (Ctx) { try { audioCtx = new Ctx(); } catch (e) { audioCtx = null; } }
   }
-  if (!audioCtx || audioUnlocked) return;
+  unlockDingEl();
+  if (!audioCtx) return;
   const done = () => {
     audioUnlocked = true;
     sleepAudioSoon(); // 준비만 하고 바로 재움 (켜 두면 배터리를 계속 씀)
   };
-  if (audioCtx.state === "suspended") audioCtx.resume().then(done).catch(() => {});
-  else done();
+  if (audioCtx.state !== "running") audioCtx.resume().then(done).catch(() => {});
+  else if (!audioUnlocked) done();
 }
+// 예비 소리: <audio> 로 트는 "띵-동" (Web Audio 가 막혔을 때)
+// 아이폰은 한 번 손으로 틀어 본 <audio> 는 나중에 손 안 대도 다시 틀 수 있어요
+let dingEl = null;
+let dingElReady = false;
+function dingWavUrl() {
+  const rate = 22050, len = Math.floor(rate * 0.5);
+  const buf = new ArrayBuffer(44 + len * 2);
+  const v = new DataView(buf);
+  const w = (o, t) => [...t].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, len * 2, true);
+  for (let i = 0; i < len; i++) {
+    const t = i / rate;
+    let x = 0;
+    [[880, 0], [1320, 0.12]].forEach(([f, st]) => {
+      const u = t - st;
+      if (u < 0 || u > 0.35) return;
+      const env = Math.min(1, u / 0.02) * Math.exp(-u * 9);
+      x += Math.sin(2 * Math.PI * f * u) * env * 0.3;
+    });
+    v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true);
+  }
+  let bin = "";
+  new Uint8Array(buf).forEach((b) => { bin += String.fromCharCode(b); });
+  return "data:audio/wav;base64," + btoa(bin);
+}
+function unlockDingEl() {
+  if (dingElReady) return;
+  try {
+    if (!dingEl) { dingEl = new Audio(dingWavUrl()); dingEl.preload = "auto"; }
+    dingEl.muted = true;
+    const p = dingEl.play();
+    if (p && p.then) p.then(() => { dingEl.pause(); dingEl.currentTime = 0; dingEl.muted = false; dingElReady = true; }).catch(() => { dingEl.muted = false; });
+  } catch (e) { /* 괜찮음 */ }
+}
+function dingFallback() {
+  if (!dingEl) return false;
+  try {
+    dingEl.muted = false;
+    dingEl.currentTime = 0;
+    const p = dingEl.play();
+    if (p && p.catch) p.catch(() => {});
+    return true;
+  } catch (e) { return false; }
+}
+let lastDingWay = ""; // 알림 점검에서 보여 줌
 let audioUnlocked = false;
 let audioSleepTimer = null;
 function sleepAudioSoon() {
@@ -5198,11 +5249,23 @@ document.addEventListener("pointerdown", unlockAudio);
 document.addEventListener("keydown", unlockAudio);
 
 function playDing() {
-  if (!audioCtx) return;
-  if (audioCtx.state === "suspended") {
-    audioCtx.resume().then(playDing).catch(() => {});
+  if (typeof call !== "undefined" && call) return; // 통화 중엔 안 울림
+  if (!audioCtx || audioCtx.state === "closed") { lastDingWay = dingFallback() ? "예비 소리" : "소리 준비 안 됨"; return; }
+  if (audioCtx.state !== "running") {
+    // suspended(잠듦)·interrupted(아이폰 멈춤) → 깨워서 울리고, 0.4초 안에 안 깨면 예비 소리로
+    let done = false;
+    audioCtx.resume().then(() => {
+      if (done || audioCtx.state !== "running") return;
+      done = true;
+      dingNow();
+    }).catch(() => {});
+    setTimeout(() => { if (!done) { done = true; lastDingWay = dingFallback() ? "예비 소리" : "막힘"; } }, 400);
     return;
   }
+  dingNow();
+}
+function dingNow() {
+  lastDingWay = "기본 소리";
   sleepAudioSoon();
   const now = audioCtx.currentTime;
   [[880, 0], [1320, 0.12]].forEach(([freq, start]) => {
@@ -5390,13 +5453,13 @@ async function subscribePush(askPermission, force) {
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   // 같은 기기 주소를 3일 안에 이미 등록했으면 서버에 또 안 씀
   // (앱 열 때마다 등록하면 알림 서버의 무료 저장 횟수(하루 1000번)를 다 써서 알림이 멈출 수 있음)
-  const mark = "onchat-push-sync:" + myPhone;
+  const mark = "onchat-push-sync2:" + myPhone; // 2: 기기 번호(dev)를 같이 등록하는 새 방식
   let last = null;
   try { last = JSON.parse(localStorage.getItem(mark) || "null"); } catch (e) { last = null; }
   // force 면 무조건 다시 등록 (알림 테스트 버튼)
   // 아니면 하루에 한 번만 (알림 서버의 무료 저장 횟수를 아끼려고)
   if (!force && !askPermission && last && last.ep === sub.endpoint && Date.now() - last.at < 86400000) return true;
-  const res = await pushApi("/subscribe", { subscription: sub.toJSON() });
+  const res = await pushApi("/subscribe", { subscription: sub.toJSON(), dev: DEV_ID });
   const ok = !!(res && res.ok);
   if (ok) try { localStorage.setItem(mark, JSON.stringify({ ep: sub.endpoint, at: Date.now() })); } catch (e) { /* 괜찮음 */ }
   return ok;
@@ -5446,6 +5509,14 @@ async function pushDiag(extraDelay) {
   if (isIOS() && !standalone) add(false, "아이폰은 홈 화면에 추가한 아이콘으로 열어야 알림이 와요");
   add(!!prefs.notify, "앱 설정: 새 메시지 알림 " + (prefs.notify ? "켜짐" : "꺼짐"));
   add(pushOn(), "앱 설정: 앱 꺼져도 알림 받기 " + (pushOn() ? "켜짐" : "꺼짐 → 이걸 켜야 해요"));
+  // 앱 켜 놓고 있을 때 나는 "띵-동"
+  add(!!prefs.sound, "앱 설정: 알림 소리 " + (prefs.sound ? "켜짐" : "꺼짐 → 앱을 보고 있을 때 소리가 안 나요"));
+  const mutedRooms = allRooms.filter((r) => isMuted(r)).length;
+  if (mutedRooms) add(null, `알림 끈 방(🔕): ${mutedRooms}개 → 이 방들은 소리·알림이 안 와요`);
+  unlockAudio(); // 점검 버튼을 누른 손으로 소리를 깨움
+  add(!!audioCtx || !!dingEl, `앱 안 소리: ${audioCtx ? audioCtx.state : "없음"}${dingElReady ? " · 예비 소리 준비됨" : ""}${lastDingWay ? " · 마지막: " + lastDingWay : ""} (지금 "띵-동" 한 번 울려요)`);
+  setTimeout(playDing, 300);
+  add(null, "이 기기 번호: " + (DEV_ID || "없음") + " (다른 기기로 보고 있어도 이 기기는 알림이 와요)");
   if (!pushSupported()) { add(false, "이 브라우저는 앱 꺼진 알림을 못 써요"); return L; }
   add(Notification.permission === "granted", "폰/브라우저 알림 허용: " + Notification.permission);
   if (Notification.permission !== "granted") return L;
@@ -5491,6 +5562,22 @@ async function pushDiag(extraDelay) {
   try {
     await iceServers();
     add(iceHasTurn, iceHasTurn ? "통화 중계 서버(TURN): 켜져 있음 → 데이터·차 안에서도 통화돼요" : "통화 중계 서버(TURN): 꺼져 있음 → 와이파이가 아니면 톡챗·비디오챗이 안 될 수 있어요");
+  } catch (e) { /* 괜찮음 */ }
+  // 예약 메시지 (앱을 꺼도 보내기): 서버의 1분 시계가 도는지, 못 보낸 이유
+  try {
+    const res = await pushApi("/schedlist", {});
+    if (res && res.status === 404) add(false, "예약 메시지 서버: 알림 서버가 옛날 버전이에요 → push-worker.js 를 새로 올려야 해요");
+    else if (res && res.ok) {
+      const j = await res.json();
+      const now = j.now || Date.now();
+      if (j.cronAt === undefined) add(null, "예약 메시지 서버: 알림 서버를 새 버전으로 올리면 더 자세히 볼 수 있어요");
+      else if (!j.cronAt) add(false, "예약 메시지 1분 시계: 한 번도 안 돌았어요 → Cloudflare 워커 → Settings → Trigger events 에 Cron(1분)을 넣어야 해요");
+      else add(now - j.cronAt < 12 * 60000, `예약 메시지 1분 시계: ${now - j.cronAt < 12 * 60000 ? "돌고 있어요" : "멈춘 것 같아요 → Cron 설정 확인"} (마지막 ${timeAgo(j.cronAt)})`);
+      const late = (j.list || []).filter((x) => x.at < now - 2 * 60000);
+      add(late.length ? false : null, `서버에 맡긴 내 예약: ${(j.list || []).length}개${late.length ? `, 그중 ${late.length}개는 시간이 지났는데 아직 못 보냈어요` : ""}`);
+      late.forEach((x) => x.why && add(false, `  "${x.text}" 못 보낸 이유: ${x.why}`));
+      (j.log || []).forEach((x) => add(false, `  최근 실패(${timeAgo(x.at)}): ${x.text ? '"' + x.text + '" ' : ""}${x.why}`));
+    } else add(false, "예약 메시지 서버 확인 실패: " + (res ? res.status : "응답 없음"));
   } catch (e) { /* 괜찮음 */ }
   if (lastNotify) {
     const d = lastNotify;
@@ -5635,6 +5722,8 @@ function requestPush(roomId, room, kind) {
   const skip = kind === "call" || kind === "video" ? [] : ((room && room.members) || []).filter((p) => {
     if (p === myPhone) return false;
     if (room.muted && room.muted[p]) return true; // 그 사람이 이 방 알림을 끔
+    // 8명 이하 방은 서버가 기기마다 "보는 중"인지 확인해요 (컴퓨터로 보고 있어도 폰은 울리게)
+    if (((room && room.members) || []).length <= 8) return false;
     const pr = presence.get(p);
     return pr && pr.online && (pr.conns || []).some(isWatchingValue);
   });
@@ -8340,6 +8429,15 @@ let presenceStops = [];
 
 // 접속 정보는 계정 ID(uid)로 저장 (Realtime Database 규칙이 전화번호를 모르기 때문)
 let myConnRef = null;
+let myWatchRef = null;   // presence/{uid}/watch/{이 기기 번호} = 보는 중이면 시간
+// 이 기기만의 번호 (알림 서버가 "보는 중인 기기"만 빼고 보내려고)
+const DEV_ID = (() => {
+  try {
+    let d = localStorage.getItem("onchat-dev");
+    if (!d || !/^[a-z0-9]{8,20}$/.test(d)) { d = Math.random().toString(36).slice(2, 12).padEnd(10, "0"); localStorage.setItem("onchat-dev", d); }
+    return d;
+  } catch (e) { return ""; }
+})();
 let serverOffset = 0;      // 내 폰 시계와 서버 시계 차이
 const WATCH_FRESH = 75000; // "보는 중" 표시가 이 시간 안에 새로 찍혀야 진짜 보는 중
 // 값: 보는 중이면 서버 시간(30초마다 새로 찍음), 내렸으면 0
@@ -8359,11 +8457,15 @@ function presenceValue() {
 function setPresenceValue() {
   // 연결을 끊었다가 다시 켜는 중이면 새 접속 정보가 따로 만들어짐 (예전 것에 쓰면 안 지워진 채 남음)
   if (myConnRef && !rtdbOff) dbSet(myConnRef, presenceValue()).catch(() => {});
+  if (myWatchRef && !rtdbOff) dbSet(myWatchRef, presenceValue()).catch(() => {});
 }
 document.addEventListener("visibilitychange", setPresenceValue);
 window.addEventListener("focus", setPresenceValue);
 window.addEventListener("blur", setPresenceValue);
-window.addEventListener("pagehide", () => { if (myConnRef && !rtdbOff) dbSet(myConnRef, 0).catch(() => {}); });
+window.addEventListener("pagehide", () => {
+  if (myConnRef && !rtdbOff) dbSet(myConnRef, 0).catch(() => {});
+  if (myWatchRef && !rtdbOff) dbSet(myWatchRef, 0).catch(() => {});
+});
 function isWatchingValue(c) {
   // (예전 방식의 1 은 이제 안 봄: 끊긴 접속에 1 이 남아 있으면 알림이 영영 안 갔음)
   return typeof c === "number" && c > 1 && Date.now() + serverOffset - c < WATCH_FRESH;
@@ -8383,6 +8485,12 @@ function startPresence() {
       // 값: 1 = 앱을 보고 있음, 0 = 켜져만 있음 (보고 있으면 서버 알림을 안 받음)
       await dbSet(myConn, presenceValue());
       myConnRef = myConn;
+      if (DEV_ID) {
+        const w = dbRef(rtdb, `presence/${uid}/watch/${DEV_ID}`);
+        await onDisconnect(w).remove();
+        await dbSet(w, presenceValue());
+        myWatchRef = w;
+      }
     } catch (e) {
       console.warn("접속 표시를 저장하지 못했어요 (Realtime Database 규칙 확인)", e);
     }
@@ -8394,6 +8502,7 @@ function startPresence() {
     stopOffset();
     clearInterval(beat);
     myConnRef = null;
+    if (myWatchRef) { dbRemove(myWatchRef).catch(() => {}); myWatchRef = null; }
     if (myConn) {
       dbRemove(myConn).catch(() => {});
       dbSet(lastSeenRef, Date.now()).catch(() => {});
@@ -9262,6 +9371,7 @@ document.addEventListener("visibilitychange", () => {
     if (!call) {
       rtdbOff = true;
       myConnRef = null;
+      myWatchRef = null;
       try { goOffline(rtdb); } catch (e) { /* 괜찮음 */ }
     }
     sleepTimer = setTimeout(() => {
