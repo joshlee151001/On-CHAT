@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261217c">
+  <link rel="stylesheet" href="css/style.css?b=20261217e">
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -221,6 +221,9 @@
         </button>
         <div id="creator-section" class="hidden">
           <div class="section-title">제작자 전용</div>
+          <button id="ugc-review-row" class="setting-row">
+            <span>🎨 이달의 이모티콘 고르기<small class="setting-sub">사람들이 만든 이모티콘을 달마다 보고, 뽑으면 모두가 써요</small></span> <span class="setting-value">›</span>
+          </button>
           <button id="gift-ac-row" class="setting-row">
             <span>🖱️ 오토클리커 선물하기<small class="setting-sub">닉네임으로 찾아서 오토클리커를 주거나 뺏어요</small></span> <span class="setting-value">›</span>
           </button>
@@ -373,6 +376,8 @@
           <button id="emo-tab-yagu" class="emo-tab hidden" data-pack="yagu" type="button">⚾ 볼리</button>
           <button id="emo-tab-xmas" class="emo-tab hidden" data-pack="xmas" type="button">⛄ 눈송이</button>
           <button id="emo-tab-soccer" class="emo-tab hidden" data-pack="soccer" type="button">⚽ 슛돌이</button>
+          <button class="emo-tab" data-pack="ugc-mine" type="button">🎨 내가 만든</button>
+          <button class="emo-tab" data-pack="ugc-pick" type="button">🏆 이달의</button>
           <button class="emo-tab" data-pack="emoji" type="button">😀 이모지</button>
         </div>
         <div id="emo-grid" class="emo-grid"></div>
@@ -693,6 +698,51 @@
     </div>
 
     <!-- ========== 온코인 주기 (제작자) ========== -->
+    <!-- ========== 이모티콘 만들기 ========== -->
+    <div id="ugc-maker" class="overlay ugc-overlay hidden">
+      <div class="ugc-wrap">
+        <div class="ugc-top">
+          <button id="ugc-close" class="icon-btn" type="button" aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <input id="ugc-name" class="input" type="text" maxlength="12" placeholder="이모티콘 이름 (예: 말랑이)" autocomplete="off">
+          <button id="ugc-done" class="btn sm" type="button">완성</button>
+        </div>
+        <div class="ugc-sub"><span id="ugc-count">0/12 완성</span><span>칸을 눌러 12개를 다 그려요</span></div>
+        <div id="ugc-slots" class="ugc-slots"></div>
+        <div class="ugc-stage"><svg id="ugc-svg" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"></svg></div>
+        <div class="ugc-acts">
+          <button id="ugc-undo" class="ugc-ab" type="button">↶ 되돌리기</button>
+          <button id="ugc-redo" class="ugc-ab" type="button">↷ 다시</button>
+          <button id="ugc-multi" class="ugc-ab" type="button">☐ 여러 개 고르기</button>
+          <button id="ugc-copy" class="ugc-ab" type="button">📋 앞 칸 가져오기</button>
+          <button id="ugc-clear" class="ugc-ab danger" type="button">🧹 칸 비우기</button>
+        </div>
+        <div class="ugc-bottom">
+          <div id="ugc-props" class="ugc-props hidden"></div>
+          <div id="ugc-tabs" class="ugc-tabs">
+            <button type="button" data-t="start">🐻 시작 그림</button>
+            <button type="button" data-t="shape" class="on">🔷 도형</button>
+            <button type="button" data-t="face">👀 얼굴</button>
+            <button type="button" data-t="deco">✨ 꾸미기</button>
+            <button type="button" data-t="bg">🖼 바탕·말</button>
+          </div>
+          <div id="ugc-palette" class="ugc-palette"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="ugc-review-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>🎨 이달의 이모티콘 고르기</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="oc-help">사람들이 그 달에 만든 이모티콘이에요. ⭐ 뽑기를 누르면 온챗 모두가 이모티콘 창 🏆 탭에서 쓸 수 있어요.</p>
+        <input id="ugc-review-month" class="input" type="month">
+        <p id="ugc-review-sum" class="oc-help"></p>
+        <div id="ugc-review-list"></div>
+      </div>
+    </div>
+
     <div id="coin-give-modal" class="overlay hidden">
       <div class="sheet scroll">
         <div class="sheet-head">
@@ -1175,6 +1225,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261217c"></script>
+  <script type="module" src="js/app.js?b=20261217e"></script>
 </body>
 </html>

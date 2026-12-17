@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261217c";
+import { EMOTICONS } from "./emoticons.js?b=20261217e";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1517,6 +1517,8 @@ function renderShop() {
   const evBox = el("div", "event-list");
   evBox.id = "event-list";
   rows.push(evBox);
+  rows.push(...ugcShopRows());
+  ugcLoadLists().then((ok) => { if (ok && shopOpen()) renderShop(); });
   rows.push(el("h4", "shop-h", "😀 이모티콘"));
   // 특별 묶음을 맨 위로
   const packs = Object.entries(EMOTICONS).filter(([id, p]) => p.gift && PACK_PRICE[id]);
@@ -4452,7 +4454,8 @@ document.querySelectorAll(".overlay").forEach((overlay) => {
   overlay.addEventListener("click", (e) => {
     if (e.target === overlay) overlay.classList.add("hidden");
   });
-  overlay.querySelector("[data-close]").addEventListener("click", () => {
+  const x = overlay.querySelector("[data-close]"); // 닫기 버튼이 따로 있는 창(이모티콘 만들기)은 없음
+  if (x) x.addEventListener("click", () => {
     overlay.classList.add("hidden");
   });
 });
@@ -5005,6 +5008,7 @@ function enterMain(phone) {
     me = snap.data();
     cacheUser(me);
     renderMe();
+    setTimeout(syncThumb, 1500);
   });
 
   // 2) 내 친구 목록 실시간 감시
@@ -7424,7 +7428,7 @@ function renderMessages(forceBottom, applyKeep = false) {
     } else if (m.groupMsgs) {
       content = makePhotoGrid(m.groupMsgs.filter((g) => !g.deleted), true);
     } else if (m.type === "emoticon") {
-      content = emoticonImg(m.emo);
+      content = stickerOf(m);
     } else if (m.type === "voice") {
       content = voiceBubble(m);
     } else if (m.type === "poll") {
@@ -7551,7 +7555,7 @@ function makeFailedRow(f) {
     content = el("div", "bubble");
     content.appendChild(linkify(first.text));
   } else if (first.type === "emoticon") {
-    content = emoticonImg(first.emo);
+    content = stickerOf(first);
   } else if (first.type === "voice") {
     content = el("div", "bubble", `🎤 음성 메시지 (${fmtDur(first.dur || 0)})`);
   } else if (first.type === "poll") {
@@ -7622,6 +7626,12 @@ function renderEmoGrid() {
   document.querySelectorAll(".emo-tabs .emo-tab").forEach((t) => t.classList.toggle("on", t.dataset.pack === emoPack));
   const grid = $("emo-grid");
   grid.classList.toggle("emoji", emoPack === "emoji");
+  if (emoPack === "ugc-mine" || emoPack === "ugc-pick") {
+    const list = emoPack === "ugc-mine" ? ugcMine : ugcPicked;
+    grid.replaceChildren(...ugcPackRows(list, emoPack === "ugc-mine" ? "아직 만든 이모티콘이 없어요. 상점에서 직접 만들 수 있어요!" : "아직 뽑힌 이모티콘이 없어요. 매달 제작자가 멋진 이모티콘을 뽑아요 🏆"));
+    ugcLoadLists().then((ok) => { if (ok && emoPack.startsWith("ugc-")) renderEmoGrid(); });
+    return;
+  }
   if (emoPack === "emoji") {
     grid.replaceChildren(
       ...EMOJI_LIST.map((e) => {
@@ -7895,6 +7905,7 @@ function replyPreview(m) {
   if (m.type === "voice") return `🎤 음성 메시지 (${fmtDur(m.dur || 0)})`;
   if (m.type === "poll") return `📊 투표: ${(m.poll && m.poll.q) || ""}`;
   if (m.type === "emoticon") {
+    if (m.ugc) { const v = ugcCache.get(String(m.ugc).split(":")[0]); return v && !(v instanceof Promise) ? `이모티콘 (${v.name})` : "이모티콘"; }
     const emo = emoticonOf(m.emo);
     return emo ? `이모티콘 (${emo.name})` : "이모티콘";
   }
@@ -8062,7 +8073,7 @@ $("mm-unsend").addEventListener("click", async () => {
 
   const batch = writeBatch(db);
   const wipe = { deleted: true, text: "", image: "" };
-  if (m.type === "emoticon") wipe.emo = "";
+  if (m.type === "emoticon") { wipe.emo = ""; if (m.ugc) wipe.ugc = ""; }
   if (m.type === "voice") wipe.audio = "";
   batch.update(doc(db, "rooms", room.id, "messages", m.id), wipe);
   if (room.lastAt === m.clientAt) {
@@ -9551,3 +9562,1002 @@ $("logout-btn").addEventListener("click", async () => {
   showWelcome();
   await signOut(auth);
 });
+
+/* ================= 🎨 이모티콘 만들기 (온챗 사용자가 직접) =================
+ * 한 번 만들면 12개(말은 정해져 있음) · 300코인. 제작자는 무료.
+ * ugc/{id} = { owner, nick, name, month:"2026-12", items:[그림 12개(JSON 글자)], at, picked, pickedAt? }
+ * - 만든 사람은 바로 자기 채팅에서 쓸 수 있고
+ * - 제작자가 한 달에 한 번 골라 주면(picked) 모든 사람이 쓸 수 있어요 (이모티콘 창 🏆 탭)
+ * 그림은 "도형 목록"으로 저장하고, 보여 줄 때 SVG 로 그려요 (<img> 로만 보여 줘서 안전)
+ */
+const UGC_COST = 300;
+const UGC_WORDS = ["안녕", "사랑해", "고마워", "미안해", "축하해", "좋아!", "싫어", "화났어", "슬퍼", "졸려", "배고파", "잘자"];
+const UGC_MAX_SHAPES = 40;
+const UGC_MAX_LEN = 9000;
+const UGC_COLORS = ["#FFFFFF", "#2F4858", "#000000", "#FFD43B", "#FF922B", "#FF6B6B", "#F783AC", "#FFC9C9", "#B197FC", "#4DABF7", "#63E6BE", "#51CF66", "#A9E34B", "#C08457", "#ADB5BD", "#FFE8CC"];
+
+// ---------- 행렬 (a b c d e f: x' = a·x + c·y + e, y' = b·x + d·y + f) ----------
+const M_ID = [1, 0, 0, 1, 0, 0];
+function mMul(A, B) {
+  return [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3],
+    A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+}
+function mInv(m) {
+  const det = m[0] * m[3] - m[1] * m[2] || 1e-9;
+  return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+}
+function mApply(m, x, y) { return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; }
+function mFromP(p) {
+  const r = ((p.r || 0) * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  const sx = (p.w || 1) * (p.fx ? -1 : 1), sy = p.h || 1;
+  return [c * sx, s * sx, -s * sy, c * sy, p.x || 0, p.y || 0];
+}
+function mToP(m) {
+  const flip = m[0] * m[3] - m[1] * m[2] < 0;
+  const a = flip ? -m[0] : m[0], b = flip ? -m[1] : m[1];
+  const w = Math.hypot(a, b) || 1;
+  const h = Math.abs((m[0] * m[3] - m[1] * m[2]) / w);
+  return { x: m[4], y: m[5], w, h, r: (Math.atan2(b, a) * 180) / Math.PI, fx: flip };
+}
+
+// ---------- 기본 도형 (가로세로 1 짜리 상자 안, 가운데가 0,0) ----------
+const K = 0.5523;
+function ugcEllipse() {
+  return [["M", 0.5, 0], ["C", 0.5, K / 2, K / 2, 0.5, 0, 0.5], ["C", -K / 2, 0.5, -0.5, K / 2, -0.5, 0],
+    ["C", -0.5, -K / 2, -K / 2, -0.5, 0, -0.5], ["C", K / 2, -0.5, 0.5, -K / 2, 0.5, 0], ["Z"]];
+}
+function ugcPoly(pts) { return [["M", ...pts[0]], ...pts.slice(1).map((p) => ["L", ...p]), ["Z"]]; }
+function ugcRegular(n, rot = -90) {
+  const pts = [];
+  for (let i = 0; i < n; i++) { const a = ((rot + (360 / n) * i) * Math.PI) / 180; pts.push([0.5 * Math.cos(a), 0.5 * Math.sin(a)]); }
+  return ugcPoly(pts);
+}
+function ugcStar(n, inner) {
+  const pts = [];
+  for (let i = 0; i < n * 2; i++) { const a = ((-90 + (180 / n) * i) * Math.PI) / 180, r = i % 2 ? inner : 0.5; pts.push([r * Math.cos(a), r * Math.sin(a)]); }
+  return ugcPoly(pts);
+}
+function ugcRound(rr) {
+  const a = 0.5, b = 0.5 - rr, k = rr * (1 - K);
+  return [["M", -b, -a], ["L", b, -a], ["C", b + rr - k, -a, a, -a + k, a, -b], ["L", a, b], ["C", a, b + rr - k, a - k, a, b, a],
+    ["L", -b, a], ["C", -b - rr + k, a, -a, a - k, -a, b], ["L", -a, -b], ["C", -a, -b - rr + k, -a + k, -a, -b, -a], ["Z"]];
+}
+const UGC_SHAPES = {
+  circle: { name: "동그라미", d: ugcEllipse() },
+  rect: { name: "네모", d: ugcPoly([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]) },
+  round: { name: "둥근 네모", d: ugcRound(0.2) },
+  tri: { name: "세모", d: ugcPoly([[0, -0.5], [0.5, 0.5], [-0.5, 0.5]]) },
+  diamond: { name: "마름모", d: ugcPoly([[0, -0.5], [0.5, 0], [0, 0.5], [-0.5, 0]]) },
+  penta: { name: "오각형", d: ugcRegular(5) },
+  hexa: { name: "육각형", d: ugcRegular(6, 0) },
+  star: { name: "별", d: ugcStar(5, 0.21) },
+  heart: { name: "하트", d: [["M", 0, 0.45], ["C", -0.15, 0.32, -0.5, 0.1, -0.5, -0.17], ["C", -0.5, -0.38, -0.33, -0.5, -0.22, -0.5], ["C", -0.1, -0.5, -0.02, -0.42, 0, -0.3], ["C", 0.02, -0.42, 0.1, -0.5, 0.22, -0.5], ["C", 0.33, -0.5, 0.5, -0.38, 0.5, -0.17], ["C", 0.5, 0.1, 0.15, 0.32, 0, 0.45], ["Z"]] },
+  drop: { name: "물방울", d: [["M", 0, -0.5], ["C", 0.15, -0.25, 0.4, 0, 0.4, 0.18], ["C", 0.4, 0.38, 0.22, 0.5, 0, 0.5], ["C", -0.22, 0.5, -0.4, 0.38, -0.4, 0.18], ["C", -0.4, 0, -0.15, -0.25, 0, -0.5], ["Z"]] },
+  moon: { name: "달", d: [["M", 0.2, -0.5], ["C", -0.15, -0.45, -0.5, -0.25, -0.5, 0], ["C", -0.5, 0.27, -0.17, 0.47, 0.2, 0.5], ["C", -0.02, 0.38, -0.12, 0.2, -0.12, 0], ["C", -0.12, -0.2, -0.02, -0.38, 0.2, -0.5], ["Z"]] },
+  cloud: { name: "구름", d: [["M", -0.28, 0.32], ["C", -0.52, 0.32, -0.52, 0, -0.3, -0.02], ["C", -0.32, -0.28, -0.05, -0.36, 0.03, -0.18], ["C", 0.1, -0.44, 0.46, -0.36, 0.34, -0.06], ["C", 0.56, -0.04, 0.54, 0.32, 0.3, 0.32], ["Z"]] },
+  bubble: { name: "말풍선", d: [["M", -0.4, -0.5], ["L", 0.4, -0.5], ["C", 0.46, -0.5, 0.5, -0.46, 0.5, -0.4], ["L", 0.5, 0.15], ["C", 0.5, 0.21, 0.46, 0.25, 0.4, 0.25], ["L", -0.05, 0.25], ["L", -0.28, 0.5], ["L", -0.2, 0.25], ["L", -0.4, 0.25], ["C", -0.46, 0.25, -0.5, 0.21, -0.5, 0.15], ["L", -0.5, -0.4], ["C", -0.5, -0.46, -0.46, -0.5, -0.4, -0.5], ["Z"]] },
+  arrow: { name: "화살표", d: ugcPoly([[-0.5, -0.15], [0.1, -0.15], [0.1, -0.42], [0.5, 0], [0.1, 0.42], [0.1, 0.15], [-0.5, 0.15]]) },
+  spark: { name: "반짝", d: [["M", 0, -0.5], ["C", 0.05, -0.1, 0.1, -0.05, 0.5, 0], ["C", 0.1, 0.05, 0.05, 0.1, 0, 0.5], ["C", -0.05, 0.1, -0.1, 0.05, -0.5, 0], ["C", -0.1, -0.05, -0.05, -0.1, 0, -0.5], ["Z"]] },
+  half: { name: "반달", d: [["M", -0.5, -0.5], ["L", 0.5, -0.5], ["C", 0.5, 0.05, 0.28, 0.5, 0, 0.5], ["C", -0.28, 0.5, -0.5, 0.05, -0.5, -0.5], ["Z"]] },
+  // 선 (색칠 없이 줄만)
+  line: { name: "직선", open: true, d: [["M", -0.5, 0], ["L", 0.5, 0]] },
+  curve: { name: "곡선", open: true, d: [["M", -0.5, -0.5], ["C", -0.25, 0.5, 0.25, 0.5, 0.5, -0.5]] },
+  wave: { name: "물결", open: true, d: [["M", -0.5, 0], ["C", -0.35, -0.5, -0.15, -0.5, 0, 0], ["C", 0.15, 0.5, 0.35, 0.5, 0.5, 0]] },
+  zig: { name: "지그재그", open: true, d: [["M", -0.5, 0.5], ["L", -0.25, -0.5], ["L", 0, 0.5], ["L", 0.25, -0.5], ["L", 0.5, 0.5]] },
+  zz: { name: "Z", open: true, d: [["M", -0.5, -0.5], ["L", 0.5, -0.5], ["L", -0.5, 0.5], ["L", 0.5, 0.5]] },
+};
+
+// ---------- 그림 하나 = { bg, bgs:"r"|"c", cap:{f,t,pos}, items:[...] } ----------
+// 도형: { t, x, y, w, h, r, fx, f(채우기), s(테두리), sw(굵기), o(투명도) }
+// 묶음: { t:"g", mode:"group"|"union"(합치기)|"cut"(빼기), x,y,w,h,r,fx, f,s,sw,o, kids:[{ ...도형/묶음, m:[행렬] }] }
+const UGC_INK = "#2F4858";
+function ugcShape(t, x, y, w, h, extra) {
+  const open = UGC_SHAPES[t] && UGC_SHAPES[t].open;
+  return { t, x, y, w, h, r: 0, f: open ? "none" : "#FFD43B", s: UGC_INK, sw: open ? 4 : 3.5, o: 1, ...(extra || {}) };
+}
+// 묶음 만들기: kids 는 묶음 상자(-0.5~0.5) 안의 위치로 적음
+function ugcGroupOf(kids, x, y, w, h, mode = "group", style) {
+  return { t: "g", mode, x, y, w, h, r: 0, f: "#FFD43B", s: UGC_INK, sw: 3.5, o: 1, ...(style || {}), kids: kids.map((k) => { const { x: kx, y: ky, w: kw, h: kh, r: kr, fx: kf, ...rest } = k; return { ...rest, m: mFromP({ x: kx, y: ky, w: kw, h: kh, r: kr, fx: kf }) }; }) };
+}
+const kid = (t, x, y, w, h, extra) => ({ ...ugcShape(t, x, y, w, h), ...(extra || {}) });
+const INK = { f: UGC_INK, s: "" };
+const LINE = (sw = 4) => ({ f: "none", s: UGC_INK, sw });
+// 얼굴 부품 (눈은 한 쌍으로)
+const UGC_PARTS = {
+  eyeDot: { name: "점 눈", make: () => ugcGroupOf([kid("circle", -0.38, 0, 0.24, 0.8, INK), kid("circle", 0.38, 0, 0.24, 0.8, INK)], 100, 80, 64, 18) },
+  eyeShine: { name: "반짝 눈", make: () => ugcGroupOf([kid("circle", -0.36, 0, 0.28, 1, INK), kid("circle", -0.4, -0.18, 0.1, 0.32, { f: "#fff", s: "" }), kid("circle", 0.36, 0, 0.28, 1, INK), kid("circle", 0.32, -0.18, 0.1, 0.32, { f: "#fff", s: "" })], 100, 80, 70, 22) },
+  eyeHappy: { name: "웃는 눈 ^^", make: () => ugcGroupOf([kid("curve", -0.36, 0, 0.28, 1, { ...LINE(4.5), r: 180 }), kid("curve", 0.36, 0, 0.28, 1, { ...LINE(4.5), r: 180 })], 100, 80, 70, 12) },
+  eyeLine: { name: "감은 눈 ‒ ‒", make: () => ugcGroupOf([kid("line", -0.36, 0, 0.28, 1, LINE(4.5)), kid("line", 0.36, 0, 0.28, 1, LINE(4.5))], 100, 80, 70, 6) },
+  eyeSleep: { name: "졸린 눈", make: () => ugcGroupOf([kid("curve", -0.36, 0, 0.28, 1, LINE(4.5)), kid("curve", 0.36, 0, 0.28, 1, LINE(4.5))], 100, 82, 70, 8) },
+  eyeX: { name: "X 눈", make: () => ugcGroupOf([kid("line", -0.36, 0, 0.26, 0.05, { ...LINE(4), r: 45 }), kid("line", -0.36, 0, 0.26, 0.05, { ...LINE(4), r: -45 }), kid("line", 0.36, 0, 0.26, 0.05, { ...LINE(4), r: 45 }), kid("line", 0.36, 0, 0.26, 0.05, { ...LINE(4), r: -45 })], 100, 80, 70, 70) },
+  eyeHeart: { name: "하트 눈", make: () => ugcGroupOf([kid("heart", -0.36, 0, 0.3, 1, { f: "#FF6B6B", s: UGC_INK, sw: 2.5 }), kid("heart", 0.36, 0, 0.3, 1, { f: "#FF6B6B", s: UGC_INK, sw: 2.5 })], 100, 80, 72, 22) },
+  eyeStar: { name: "별 눈", make: () => ugcGroupOf([kid("star", -0.36, 0, 0.3, 1, { f: "#FFD43B", s: UGC_INK, sw: 2.5 }), kid("star", 0.36, 0, 0.3, 1, { f: "#FFD43B", s: UGC_INK, sw: 2.5 })], 100, 80, 72, 24) },
+  eyeCry: { name: "우는 눈 ㅠㅠ", make: () => ugcGroupOf([kid("line", -0.36, -0.35, 0.28, 0.05, LINE(4.5)), kid("rect", -0.36, 0.2, 0.08, 0.9, { f: "#74C0FC", s: "" }), kid("line", 0.36, -0.35, 0.28, 0.05, LINE(4.5)), kid("rect", 0.36, 0.2, 0.08, 0.9, { f: "#74C0FC", s: "" })], 100, 84, 70, 34) },
+  browUp: { name: "눈썹", make: () => ugcGroupOf([kid("curve", -0.36, 0, 0.3, 1, { ...LINE(4), r: 180 }), kid("curve", 0.36, 0, 0.3, 1, { ...LINE(4), r: 180 })], 100, 62, 72, 8) },
+  browAngry: { name: "화난 눈썹", make: () => ugcGroupOf([kid("line", -0.36, 0, 0.3, 0.05, { ...LINE(4.5), r: 22 }), kid("line", 0.36, 0, 0.3, 0.05, { ...LINE(4.5), r: -22 })], 100, 64, 76, 30) },
+  browSad: { name: "슬픈 눈썹", make: () => ugcGroupOf([kid("line", -0.36, 0, 0.3, 0.05, { ...LINE(4.5), r: -22 }), kid("line", 0.36, 0, 0.3, 0.05, { ...LINE(4.5), r: 22 })], 100, 64, 76, 30) },
+  mouthSmile: { name: "웃는 입", make: () => ugcShape("curve", 100, 104, 26, 12, LINE(4.5)) },
+  mouthBig: { name: "활짝 입", make: () => ugcGroupOf([kid("half", 0, 0, 1, 1, { f: UGC_INK, s: UGC_INK, sw: 3 }), kid("half", 0, 0.28, 0.5, 0.42, { f: "#FF8787", s: "", r: 180 })], 100, 106, 30, 20) },
+  mouthFrown: { name: "삐진 입", make: () => ugcShape("curve", 100, 108, 24, 10, { ...LINE(4.5), r: 180 }) },
+  mouthO: { name: "O 입", make: () => ugcShape("circle", 100, 106, 14, 18, { f: UGC_INK, s: "" }) },
+  mouthCat: { name: "ω 입", make: () => ugcGroupOf([kid("curve", -0.25, 0, 0.5, 1, LINE(4)), kid("curve", 0.25, 0, 0.5, 1, LINE(4))], 100, 104, 30, 9) },
+  mouthTongue: { name: "메롱 입", make: () => ugcGroupOf([kid("half", 0.12, 0.25, 0.42, 0.9, { f: "#FF8787", s: UGC_INK, sw: 2.5 }), kid("line", 0, -0.3, 1, 0.05, LINE(4.5))], 100, 106, 30, 18) },
+  mouthLine: { name: "일자 입", make: () => ugcShape("line", 100, 106, 22, 4, LINE(4.5)) },
+  blush: { name: "볼터치", make: () => ugcGroupOf([kid("circle", -0.4, 0, 0.2, 1, { f: "#FF8FA3", s: "", o: 0.6 }), kid("circle", 0.4, 0, 0.2, 1, { f: "#FF8FA3", s: "", o: 0.6 })], 100, 96, 100, 12) },
+  nose: { name: "코", make: () => ugcShape("circle", 100, 94, 10, 7, { f: UGC_INK, s: "" }) },
+};
+// 꾸미기
+const UGC_DECO = {
+  tear: { name: "눈물", make: () => ugcShape("drop", 128, 100, 14, 20, { f: "#74C0FC", s: UGC_INK, sw: 2 }) },
+  sweat: { name: "땀", make: () => ugcShape("drop", 150, 56, 16, 24, { f: "#D0EBFF", s: "#4DABF7", sw: 2.5 }) },
+  anger: { name: "화남 표시", make: () => ugcGroupOf([0, 90, 180, 270].map((r) => ({ ...kid("curve", 0.25 * Math.cos(((r - 45) * Math.PI) / 180), 0.25 * Math.sin(((r - 45) * Math.PI) / 180), 0.42, 0.3, { f: "none", s: "#E03131", sw: 4.5 }), r: r + 135 })), 150, 52, 30, 30) },
+  zzz: { name: "Zzz", make: () => ugcGroupOf([kid("zz", -0.3, 0.25, 0.3, 0.3, LINE(3.5)), kid("zz", 0.05, -0.05, 0.24, 0.24, LINE(3)), kid("zz", 0.35, -0.32, 0.18, 0.18, LINE(2.5))], 150, 46, 40, 40) },
+  hearts: { name: "하트들", make: () => ugcGroupOf([kid("heart", -0.25, 0.2, 0.5, 0.5, { f: "#FF6B6B", s: UGC_INK, sw: 2 }), kid("heart", 0.28, -0.22, 0.36, 0.36, { f: "#F783AC", s: UGC_INK, sw: 2 })], 152, 50, 40, 40) },
+  sparkles: { name: "반짝이들", make: () => ugcGroupOf([kid("spark", -0.2, 0.2, 0.55, 0.55, { f: "#FFD43B", s: "" }), kid("spark", 0.3, -0.25, 0.35, 0.35, { f: "#FFD43B", s: "" })], 50, 50, 36, 36) },
+  note: { name: "음표", make: () => ugcGroupOf([kid("circle", -0.15, 0.35, 0.5, 0.3, { f: UGC_INK, s: "", r: -20 }), kid("rect", 0.08, -0.1, 0.08, 0.9, { f: UGC_INK, s: "" }), kid("rect", 0.28, -0.45, 0.4, 0.12, { f: UGC_INK, s: "", r: 20 })], 150, 50, 24, 34) },
+  question: { name: "물음표", make: () => ugcGroupOf([kid("curve", 0, -0.25, 0.7, 0.5, { ...LINE(5), r: 180 }), kid("line", 0.1, 0.12, 0.3, 0.05, { ...LINE(5), r: 100 }), kid("circle", 0.05, 0.45, 0.16, 0.12, INK)], 150, 50, 24, 36) },
+  bang: { name: "느낌표", make: () => ugcGroupOf([kid("round", 0, -0.12, 0.3, 0.7, { f: "#FF6B6B", s: UGC_INK, sw: 2.5 }), kid("circle", 0, 0.42, 0.3, 0.16, { f: "#FF6B6B", s: UGC_INK, sw: 2.5 })], 150, 50, 16, 40) },
+  flower: { name: "꽃", make: () => ugcGroupOf([...[0, 72, 144, 216, 288].map((r) => kid("circle", 0.28 * Math.cos(((r - 90) * Math.PI) / 180), 0.28 * Math.sin(((r - 90) * Math.PI) / 180), 0.42, 0.42, { f: "#F783AC", s: UGC_INK, sw: 2 })), kid("circle", 0, 0, 0.36, 0.36, { f: "#FFD43B", s: UGC_INK, sw: 2 })], 50, 50, 40, 40) },
+  speed: { name: "후다닥 줄", make: () => ugcGroupOf([kid("line", 0, -0.4, 1, 0.05, LINE(3)), kid("line", 0.15, 0, 0.7, 0.05, LINE(3)), kid("line", 0, 0.4, 1, 0.05, LINE(3))], 40, 120, 30, 26) },
+  food: { name: "밥그릇", make: () => ugcGroupOf([kid("cloud", 0, -0.22, 0.8, 0.5, { f: "#fff", s: UGC_INK, sw: 2.5 }), kid("half", 0, 0.22, 1, 0.56, { f: "#FF922B", s: UGC_INK, sw: 3 })], 150, 130, 44, 36) },
+};
+// 시작 그림 (캐릭터 바탕)
+const UGC_START = {
+  face: { name: "동그란 얼굴", make: () => [ugcShape("circle", 100, 88, 120, 112, { f: "#FFD43B" }), UGC_PARTS.eyeShine.make(), UGC_PARTS.mouthSmile.make(), UGC_PARTS.blush.make()] },
+  cat: { name: "고양이", make: () => [ugcShape("tri", 62, 44, 34, 36, { f: "#FFC078", r: -14 }), ugcShape("tri", 138, 44, 34, 36, { f: "#FFC078", r: 14 }), ugcShape("circle", 100, 90, 124, 108, { f: "#FFC078" }), UGC_PARTS.eyeDot.make(), { ...UGC_PARTS.mouthCat.make(), y: 102 }, UGC_PARTS.blush.make()] },
+  bear: { name: "곰", make: () => [ugcShape("circle", 56, 46, 36, 36, { f: "#C08457" }), ugcShape("circle", 144, 46, 36, 36, { f: "#C08457" }), ugcShape("circle", 100, 90, 124, 112, { f: "#C08457" }), ugcShape("circle", 100, 104, 46, 34, { f: "#FFE8CC" }), UGC_PARTS.eyeDot.make(), { ...UGC_PARTS.nose.make(), y: 98 }, { ...UGC_PARTS.mouthSmile.make(), y: 110, w: 16, h: 8 }] },
+  bunny: { name: "토끼", make: () => [ugcShape("circle", 76, 34, 24, 64, { f: "#fff", r: -8 }), ugcShape("circle", 124, 34, 24, 64, { f: "#fff", r: 8 }), ugcShape("circle", 100, 96, 120, 104, { f: "#fff" }), UGC_PARTS.eyeDot.make(), { ...UGC_PARTS.mouthCat.make(), y: 108 }, { ...UGC_PARTS.blush.make(), y: 104 }] },
+  blob: { name: "말랑이", make: () => [ugcShape("cloud", 100, 96, 150, 120, { f: "#B2F2BB" }), UGC_PARTS.eyeDot.make(), { ...UGC_PARTS.mouthSmile.make(), y: 102 }, UGC_PARTS.blush.make()] },
+};
+
+// ---------- 안전하게 읽기 (남이 만든 그림은 믿지 않음) ----------
+const UGC_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+function ugcColor(c, dflt) { return c === "none" || c === "" ? c : UGC_COLOR_RE.test(String(c)) ? c : dflt; }
+function ugcNum(v, d, lo, hi) { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; }
+function ugcCleanItem(it, depth) {
+  if (!it || typeof it !== "object") return null;
+  const out = { f: ugcColor(it.f, "#FFD43B"), s: ugcColor(it.s, ""), sw: ugcNum(it.sw, 3, 0, 20), o: ugcNum(it.o, 1, 0.05, 1) };
+  if (Array.isArray(it.m)) { if (it.m.length !== 6) return null; out.m = it.m.map((v) => ugcNum(v, 0, -5000, 5000)); }
+  else Object.assign(out, { x: ugcNum(it.x, 100, -300, 500), y: ugcNum(it.y, 100, -300, 500), w: ugcNum(it.w, 20, 0.5, 600), h: ugcNum(it.h, 20, 0.5, 600), r: ugcNum(it.r, 0, -720, 720), fx: !!it.fx });
+  if (it.t === "g") {
+    if (depth > 3 || !Array.isArray(it.kids)) return null;
+    out.t = "g";
+    out.mode = ["group", "union", "cut"].includes(it.mode) ? it.mode : "group";
+    out.kids = it.kids.slice(0, UGC_MAX_SHAPES).map((k) => ugcCleanItem(k, depth + 1)).filter(Boolean);
+    if (!out.kids.length) return null;
+  } else {
+    if (!UGC_SHAPES[it.t]) return null;
+    out.t = it.t;
+  }
+  return out;
+}
+function ugcBlank() { return { bg: "", bgs: "r", cap: { f: "#FFFFFF", t: UGC_INK, pos: "b" }, items: [] }; }
+function ugcParse(str) {
+  let o = null;
+  try { o = typeof str === "string" ? JSON.parse(str) : str; } catch (e) { o = null; }
+  const b = ugcBlank();
+  if (!o || typeof o !== "object") return b;
+  b.bg = ugcColor(o.bg, "") || "";
+  b.bgs = o.bgs === "c" ? "c" : "r";
+  if (o.cap && typeof o.cap === "object") b.cap = { f: ugcColor(o.cap.f, "#FFFFFF") || "#FFFFFF", t: ugcColor(o.cap.t, UGC_INK) || UGC_INK, pos: o.cap.pos === "t" ? "t" : o.cap.pos === "n" ? "n" : "b" };
+  b.items = (Array.isArray(o.items) ? o.items : []).slice(0, UGC_MAX_SHAPES).map((i) => ugcCleanItem(i, 0)).filter(Boolean);
+  return b;
+}
+function ugcPack(spec) {
+  const round = (k, v) => (typeof v === "number" ? Math.round(v * 100) / 100 : v);
+  return JSON.stringify(spec, round);
+}
+
+// ---------- SVG 로 그리기 ----------
+const fmtN = (v) => String(Math.round(v * 10) / 10);
+function ugcD(segs, m) {
+  let d = "";
+  for (const s of segs) {
+    if (s[0] === "Z") { d += "Z"; continue; }
+    d += s[0];
+    for (let i = 1; i < s.length; i += 2) { const [x, y] = mApply(m, s[i], s[i + 1]); d += (i > 1 ? " " : "") + fmtN(x) + " " + fmtN(y); }
+  }
+  return d;
+}
+function ugcItemM(it, parent) { return mMul(parent, it.m || mFromP(it)); }
+// 모든 기본 도형을 [d, 도형, 행렬] 로 펼치기
+function ugcFlat(it, M, out) {
+  const m = ugcItemM(it, M);
+  if (it.t === "g") it.kids.forEach((k) => ugcFlat(k, m, out));
+  else out.push({ d: ugcD(UGC_SHAPES[it.t].d, m), it, open: !!UGC_SHAPES[it.t].open });
+  return out;
+}
+function ugcStyle(f, s, sw, open) {
+  return `fill="${open ? "none" : f || "none"}" stroke="${s || "none"}" stroke-width="${s ? fmtN(sw) : 0}" stroke-linejoin="round" stroke-linecap="round"`;
+}
+function ugcRenderItem(it, M, ctx) {
+  const m = ugcItemM(it, M);
+  const op = it.o < 1 ? ` opacity="${it.o}"` : "";
+  if (it.t !== "g") {
+    const sh = UGC_SHAPES[it.t];
+    return `<path d="${ugcD(sh.d, m)}" ${ugcStyle(it.f, it.s, it.sw, sh.open)}${op}/>`;
+  }
+  if (it.mode === "group") return `<g${op}>${it.kids.map((k) => ugcRenderItem(k, m, ctx)).join("")}</g>`;
+  const parts = [];
+  it.kids.forEach((k) => ugcFlat(k, m, parts));
+  if (it.mode === "union") {
+    // 합치기: 테두리를 먼저 다 그리고 그 위에 색을 칠해서, 겹친 곳 안쪽 선이 사라지게
+    const outl = it.s ? parts.map((p) => `<path d="${p.d}" fill="none" stroke="${it.s}" stroke-width="${fmtN(it.sw * 2)}" stroke-linejoin="round" stroke-linecap="round"/>`).join("") : "";
+    const fill = parts.filter((p) => !p.open).map((p) => `<path d="${p.d}"/>`).join("");
+    return `<g${op}>${outl}<g fill="${it.f || "none"}">${fill}</g></g>`;
+  }
+  // 빼기: 첫 번째 도형에서 나머지 도형 모양만큼 파냄
+  const id = ctx.pre + "k" + ctx.n++;
+  const base = ugcFlat(it.kids[0], m, []);
+  const cut = it.kids.slice(1).flatMap((k) => ugcFlat(k, m, []));
+  const baseD = base.map((p) => p.d).join("");
+  const cutD = cut.map((p) => p.d).join("");
+  return `<defs><mask id="${id}m" maskUnits="userSpaceOnUse" x="-400" y="-400" width="1000" height="1000"><rect x="-400" y="-400" width="1000" height="1000" fill="#fff"/><path d="${cutD}" fill="#000"/></mask>` +
+    `<clipPath id="${id}c"><path d="${baseD}"/></clipPath></defs>` +
+    `<g${op}><g mask="url(#${id}m)"><path d="${baseD}" ${ugcStyle(it.f, it.s, it.sw, false)}/></g>` +
+    (it.s ? `<g clip-path="url(#${id}c)"><path d="${cutD}" fill="none" stroke="${it.s}" stroke-width="${fmtN(it.sw * 2)}" stroke-linejoin="round"/></g>` : "") + "</g>";
+}
+function ugcEsc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+function ugcCaption(spec, word) {
+  if (!word || spec.cap.pos === "n") return "";
+  const w = Math.min(190, 34 + [...word].length * 18);
+  const y = spec.cap.pos === "t" ? 4 : 166;
+  return `<rect x="${fmtN(100 - w / 2)}" y="${y}" width="${w}" height="30" rx="15" fill="${spec.cap.f}" stroke="${spec.cap.t}" stroke-width="3"/>` +
+    `<text x="100" y="${y + 21}" text-anchor="middle" font-size="18" font-weight="800" fill="${spec.cap.t}" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">${ugcEsc(word)}</text>`;
+}
+function ugcBody(spec, pre, wrap) {
+  const ctx = { pre: pre || "u", n: 0 };
+  let s = "";
+  if (spec.bg) s += spec.bgs === "c" ? `<circle cx="100" cy="100" r="96" fill="${spec.bg}"/>` : `<rect x="4" y="4" width="192" height="192" rx="36" fill="${spec.bg}"/>`;
+  spec.items.forEach((it, i) => { const one = ugcRenderItem(it, M_ID, ctx); s += wrap ? `<g data-i="${i}">${one}</g>` : one; });
+  return s;
+}
+function ugcSvg(spec, word) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">${ugcBody(spec, "u")}${ugcCaption(spec, word)}</svg>`;
+}
+function ugcDataUrl(spec, word) { return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ugcSvg(spec, word)); }
+function ugcKidify(it, inv) {
+  const { x, y, w, h, r, fx, ...rest } = it;
+  return { ...rest, m: mMul(inv, it.m || mFromP({ x, y, w, h, r, fx })) };
+}
+function ugcThumb(item, size = 44) {
+  // 팔레트 버튼용 작은 그림: 도형을 상자에 꽉 차게
+  const bb = ugcBBox([item]);
+  const k = 150 / Math.max(bb.w, bb.h, 1);
+  const g = { t: "g", mode: "group", x: 100, y: 100, w: bb.w * k, h: bb.h * k, r: 0, o: 1, kids: [ugcKidify(JSON.parse(JSON.stringify(item)), mInv(mFromP({ x: bb.cx, y: bb.cy, w: bb.w, h: bb.h })))] };
+  const img = el("img", "ugc-th");
+  img.width = size; img.height = size; img.alt = "";
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">${ugcRenderItem(g, M_ID, { pre: "t", n: 0 })}</svg>`);
+  return img;
+}
+// 도형들이 차지하는 상자 (조절점까지 대충 포함)
+function ugcBBox(items) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const walk = (it, M) => {
+    const m = ugcItemM(it, M);
+    if (it.t === "g") return it.kids.forEach((k) => walk(k, m));
+    for (const s of UGC_SHAPES[it.t].d) for (let i = 1; i < s.length; i += 2) {
+      const [x, y] = mApply(m, s[i], s[i + 1]);
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+    }
+  };
+  items.forEach((it) => walk(it, M_ID));
+  if (!Number.isFinite(x0)) return { cx: 100, cy: 100, w: 1, h: 1 };
+  return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: Math.max(2, x1 - x0), h: Math.max(2, y1 - y0) };
+}
+
+// ---------- 남이 만든 이모티콘 불러오기 (채팅에 보일 때) ----------
+const ugcCache = new Map(); // id → { name, nick, owner, picked, month, specs:[12] } | Promise
+async function ugcLoad(id) {
+  const c = ugcCache.get(id);
+  if (c) return c instanceof Promise ? c : c;
+  const p = getDoc(doc(db, "ugc", id)).then((snap) => {
+    if (!snap.exists()) { ugcCache.set(id, null); return null; }
+    const v = ugcFromDoc(snap.id, snap.data());
+    ugcCache.set(id, v);
+    return v;
+  }).catch(() => { ugcCache.delete(id); return null; });
+  ugcCache.set(id, p);
+  return p;
+}
+function ugcFromDoc(id, d) {
+  return { id, name: String(d.name || "이모티콘").slice(0, 12), nick: String(d.nick || "").slice(0, 12), owner: d.owner, picked: !!d.picked, month: d.month || "", at: tsMillis(d.at), specs: (Array.isArray(d.items) ? d.items : []).slice(0, 12).map(ugcParse) };
+}
+function ugcRefOk(ref) { return typeof ref === "string" && /^[A-Za-z0-9]{10,40}:([0-9]|1[01])$/.test(ref); }
+function ugcImg(ref) {
+  const img = el("img", "sticker");
+  img.alt = "이모티콘";
+  if (!ugcRefOk(ref)) return img;
+  const [id, n] = ref.split(":");
+  const put = (v) => {
+    if (!v || !v.specs[+n]) { img.alt = "없어진 이모티콘"; return; }
+    img.alt = `${v.name} ${UGC_WORDS[+n]}`;
+    img.src = ugcDataUrl(v.specs[+n], UGC_WORDS[+n]);
+  };
+  const c = ugcCache.get(id);
+  if (c && !(c instanceof Promise)) put(c);
+  else { img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"/>'); ugcLoad(id).then(put); }
+  return img;
+}
+function stickerOf(m) { return m && m.ugc ? ugcImg(m.ugc) : emoticonImg(m.emo); }
+
+// 내가 만든 것 / 뽑힌 것 목록 (이모티콘 창, 상점)
+let ugcMine = [];
+let ugcPicked = [];
+let ugcListAt = 0;
+// 진짜로 새로 불러왔을 때만 true (false 면 다시 그리지 않음 → 그리기·불러오기가 끝없이 도는 것 막기)
+let ugcLoading = false;
+async function ugcLoadLists(force) {
+  if (!myPhone || ugcLoading) return false;
+  if (!force && Date.now() - ugcListAt < 120000) return false;
+  ugcListAt = Date.now();
+  ugcLoading = true;
+  try {
+    const [a, b] = await Promise.all([
+      getDocs(query(collection(db, "ugc"), where("owner", "==", myPhone))),
+      getDocs(query(collection(db, "ugc"), where("picked", "==", true))),
+    ]);
+    ugcMine = a.docs.map((d) => ugcFromDoc(d.id, d.data())).sort((x, y) => y.at - x.at);
+    ugcPicked = b.docs.map((d) => ugcFromDoc(d.id, d.data())).sort((x, y) => (y.month || "").localeCompare(x.month || "") || y.at - x.at);
+    [...ugcMine, ...ugcPicked].forEach((v) => ugcCache.set(v.id, v));
+    // 내 이모티콘이 뽑혔으면 한 번 알려 주기
+    for (const v of ugcMine) {
+      const k = "onchat-ugc-picked-" + v.id;
+      try { if (v.picked && !localStorage.getItem(k)) { localStorage.setItem(k, "1"); toast(`🏆 내가 만든 "${v.name}" 이모티콘이 뽑혔어요! 이제 모두가 쓸 수 있어요`); } } catch (e) { /* 괜찮음 */ }
+    }
+  } catch (err) { console.warn("만든 이모티콘 목록 실패", err); ugcLoading = false; return false; }
+  ugcLoading = false;
+  return true;
+}
+function ugcPackRows(list, emptyText) {
+  if (!list.length) {
+    const box = el("div", "ugc-empty", emptyText);
+    const b = el("button", "btn sm", "🎨 이모티콘 만들러 가기");
+    b.type = "button";
+    b.addEventListener("click", () => { toggleEmoPanel(false); ugcOpenMaker(); });
+    box.append(b);
+    return [box];
+  }
+  const out = [];
+  for (const v of list) {
+    const usable = v.picked || creatorMode; // 제작자가 뽑은 것만 쓸 수 있음 (제작자는 다)
+    out.push(el("div", "ugc-pack-h", `${v.picked ? "🏆 " : "⏳ "}${v.name} · ${v.nick}${usable ? "" : " — 제작자가 뽑으면 쓸 수 있어요"}`));
+    v.specs.forEach((sp, i) => {
+      const b = el("button", "emo-item" + (usable ? "" : " locked"));
+      b.type = "button";
+      b.title = UGC_WORDS[i];
+      b.append(ugcImg(v.id + ":" + i));
+      b.addEventListener("click", () => (usable ? sendUgc(v.id + ":" + i) : toast("⏳ 아직 심사 중이에요. 제작자가 뽑으면 모두 쓸 수 있어요!")));
+      out.push(b);
+    });
+  }
+  return out;
+}
+async function sendUgc(ref) {
+  if (!currentRoom || !currentRoom.loaded || $("chat-text").disabled) return;
+  const reply = takeReply();
+  const item = { type: "emoticon", emo: "", ugc: ref, text: "" };
+  if (reply) item.reply = reply;
+  await sendItems([item], "😊 이모티콘");
+}
+
+// ================= 만들기 화면 =================
+const UGC_DRAFT = () => "onchat-ugc-draft-" + myPhone;
+const ug = { slot: 0, slots: [], name: "", sel: [], multi: false, undo: [], redo: [], tab: "shape", drag: null, saveT: null };
+function ugCur() { return ug.slots[ug.slot]; }
+function ugSaveDraft() {
+  clearTimeout(ug.saveT);
+  ug.saveT = setTimeout(() => {
+    try { localStorage.setItem(UGC_DRAFT(), JSON.stringify({ name: ug.name, slots: ug.slots.map(ugcPack) })); } catch (e) { /* 너무 크면 못 함 */ }
+  }, 300);
+}
+function ugcOpenMaker() {
+  if (!myPhone) return;
+  if (banActive(myBan)) return toast("정지된 계정은 이모티콘을 만들 수 없어요");
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(UGC_DRAFT()) || "null"); } catch (e) { d = null; }
+  ug.slots = UGC_WORDS.map((_, i) => (d && d.slots && d.slots[i] ? ugcParse(d.slots[i]) : ugcBlank()));
+  ug.name = (d && d.name) || "";
+  ug.slot = 0; ug.sel = []; ug.multi = false; ug.undo = []; ug.redo = [];
+  $("ugc-name").value = ug.name;
+  $("ugc-done").textContent = creatorMode ? "완성 (제작자 무료)" : `완성 🪙${UGC_COST}`;
+  openModal("ugc-maker");
+  ugRenderAll();
+  if (!d) setTimeout(() => toast("💡 '시작 그림'에서 캐릭터를 고르거나 도형으로 직접 만들어 보세요"), 300);
+}
+function ugSnap() {
+  ug.undo.push({ slot: ug.slot, s: ugcPack(ugCur()) });
+  if (ug.undo.length > 60) ug.undo.shift();
+  ug.redo = [];
+}
+function ugChanged() { ugSaveDraft(); ugRenderStage(); ugRenderSlot(ug.slot); ugRenderProps(); }
+function ugUndo(redo) {
+  const from = redo ? ug.redo : ug.undo, to = redo ? ug.undo : ug.redo;
+  const st = from.pop();
+  if (!st) return toast(redo ? "다시 할 게 없어요" : "되돌릴 게 없어요");
+  to.push({ slot: st.slot, s: ugcPack(ug.slots[st.slot]) });
+  ug.slots[st.slot] = ugcParse(st.s);
+  ug.slot = st.slot; ug.sel = [];
+  ugRenderAll();
+  ugSaveDraft();
+}
+function ugRenderAll() { ugRenderSlots(); ugRenderStage(); ugRenderProps(); ugRenderPalette(); }
+function ugRenderSlots() {
+  const box = $("ugc-slots");
+  box.replaceChildren(...UGC_WORDS.map((w, i) => {
+    const b = el("button", "ugc-slot" + (i === ug.slot ? " on" : "") + (ug.slots[i].items.length ? " done" : ""));
+    b.type = "button";
+    b.dataset.i = i;
+    const img = el("img");
+    img.alt = w;
+    img.src = ugcDataUrl(ug.slots[i], w);
+    b.append(img, el("span", "", w));
+    b.addEventListener("click", () => { ug.slot = i; ug.sel = []; ugRenderAll(); b.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" }); });
+    return b;
+  }));
+  const done = ug.slots.filter((s) => s.items.length).length;
+  $("ugc-count").textContent = `${done}/12 완성`;
+}
+function ugRenderSlot(i) {
+  const b = $("ugc-slots").querySelector(`[data-i="${i}"]`);
+  if (!b) return;
+  b.querySelector("img").src = ugcDataUrl(ug.slots[i], UGC_WORDS[i]);
+  b.classList.toggle("done", ug.slots[i].items.length > 0);
+  $("ugc-count").textContent = `${ug.slots.filter((s) => s.items.length).length}/12 완성`;
+}
+const SVGNS = "http://www.w3.org/2000/svg";
+function ugRenderStage() {
+  const sp = ugCur();
+  const svg = $("ugc-svg");
+  // 바탕 격자 + 그림 + 말 + 선택 표시
+  svg.innerHTML = `<rect x="0" y="0" width="200" height="200" fill="url(#ugc-grid)"/><defs><pattern id="ugc-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="rgba(128,128,128,.18)" stroke-width="1"/></pattern></defs>` +
+    ugcBody(sp, "e", true) + `<g opacity=".95" pointer-events="none">${ugcCaption(sp, UGC_WORDS[ug.slot])}</g><g id="ugc-ui"></g>`;
+  // 가는 선은 손가락으로 잡기 어려워서 투명한 굵은 선을 덧댐
+  svg.querySelectorAll("g[data-i] path").forEach((p) => {
+    if (p.getAttribute("fill") === "none" && !p.closest("mask") && !p.closest("clipPath")) {
+      const fat = p.cloneNode();
+      fat.setAttribute("stroke", "transparent");
+      fat.setAttribute("stroke-width", "14");
+      fat.removeAttribute("opacity");
+      p.after(fat);
+    }
+  });
+  ugDrawUi();
+}
+function ugCorners(it) {
+  const m = mFromP(it);
+  return [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([x, y]) => mApply(m, x, y));
+}
+function ugDrawUi() {
+  const ui = $("ugc-svg").querySelector("#ugc-ui");
+  if (!ui) return;
+  const sp = ugCur();
+  let s = "";
+  for (const i of ug.sel) {
+    const it = sp.items[i];
+    if (!it) continue;
+    const c = ugCorners(it).map((p) => p.map(fmtN).join(",")).join(" ");
+    s += `<polygon points="${c}" fill="none" stroke="#FF9F43" stroke-width="1.2" stroke-dasharray="4 3" pointer-events="none"/>`;
+  }
+  if (ug.sel.length === 1 && sp.items[ug.sel[0]]) {
+    const it = sp.items[ug.sel[0]];
+    const m = mFromP(it);
+    const r = ((it.r || 0) * Math.PI) / 180;
+    const top = mApply(m, 0, it.fx ? -0.5 : -0.5);
+    const rot = [top[0] + 18 * Math.sin(r), top[1] - 18 * Math.cos(r)];
+    const hs = [["k", ...mApply(m, 0.5, 0.5)], ["k", ...mApply(m, -0.5, -0.5)], ["k", ...mApply(m, 0.5, -0.5)], ["k", ...mApply(m, -0.5, 0.5)],
+      ["e", ...mApply(m, 0.5, 0)], ["s", ...mApply(m, 0, 0.5)], ["r", ...rot]];
+    s += `<line x1="${fmtN(top[0])}" y1="${fmtN(top[1])}" x2="${fmtN(rot[0])}" y2="${fmtN(rot[1])}" stroke="#FF9F43" stroke-width="1.2" pointer-events="none"/>`;
+    for (const [k, x, y] of hs) {
+      const fill = k === "r" ? "#4DABF7" : k === "k" ? "#FF9F43" : "#fff";
+      s += `<circle data-h="${k}" cx="${fmtN(x)}" cy="${fmtN(y)}" r="13" fill="transparent"/><circle cx="${fmtN(x)}" cy="${fmtN(y)}" r="${k === "k" ? 5 : 4.5}" fill="${fill}" stroke="#F28A24" stroke-width="1.5" pointer-events="none"/>`;
+    }
+  }
+  ui.innerHTML = s;
+}
+function ugPt(e) {
+  const svg = $("ugc-svg");
+  const r = svg.getBoundingClientRect();
+  return [((e.clientX - r.left) / r.width) * 200, ((e.clientY - r.top) / r.height) * 200];
+}
+function ugAdd(items) {
+  const sp = ugCur();
+  if (sp.items.length + items.length > UGC_MAX_SHAPES) return toast(`한 그림에 도형은 ${UGC_MAX_SHAPES}개까지예요`);
+  ugSnap();
+  const start = sp.items.length;
+  sp.items.push(...items);
+  ug.sel = items.length === 1 ? [start] : [];
+  if (ug.tab !== "shape" || items.length > 1) ug.multi = false;
+  ugChanged();
+}
+function ugSelItems() { const sp = ugCur(); return ug.sel.map((i) => sp.items[i]).filter(Boolean); }
+// 묶음 안의 기본 도형까지 전부 색 바꾸기 (그냥 묶음일 때)
+function ugSetStyle(key, val) {
+  const items = ugSelItems();
+  if (!items.length) return;
+  ugSnap();
+  const apply = (it) => {
+    if (it.t === "g" && it.mode === "group") return it.kids.forEach(apply);
+    if (key === "f" && it.t !== "g" && UGC_SHAPES[it.t].open) return; // 선은 색칠 안 함
+    it[key] = val;
+  };
+  items.forEach(apply);
+  ugChanged();
+}
+function ugFirstStyle(it) {
+  if (!it) return { f: "#FFD43B", s: UGC_INK, sw: 3.5, o: 1 };
+  if (it.t === "g" && it.mode === "group") return ugFirstStyle(it.kids.find((k) => k.t === "g" || !UGC_SHAPES[k.t].open) || it.kids[0]);
+  return { f: it.f, s: it.s, sw: it.sw, o: it.o };
+}
+function ugMakeGroup(mode) {
+  const sp = ugCur();
+  if (ug.sel.length < 2) return toast(mode === "cut" ? "빼기는 도형 2개 이상을 골라야 해요 (처음 고른 것에서 나머지를 빼요)" : "도형을 2개 이상 골라 주세요 ('여러 개 고르기'를 켜고 눌러요)");
+  ugSnap();
+  const order = mode === "cut" ? ug.sel.slice() : ug.sel.slice().sort((a, b) => a - b);
+  const items = order.map((i) => sp.items[i]);
+  const bb = ugcBBox(items);
+  const st = ugFirstStyle(items[0]);
+  const G = { t: "g", mode, x: bb.cx, y: bb.cy, w: bb.w, h: bb.h, r: 0, fx: false, f: st.f === "none" ? "#FFD43B" : st.f, s: st.s, sw: st.sw || 3, o: 1, kids: [] };
+  const inv = mInv(mFromP(G));
+  G.kids = items.map((it) => ugcKidify(it, inv));
+  const at = Math.min(...ug.sel);
+  sp.items = sp.items.filter((_, i) => !ug.sel.includes(i));
+  sp.items.splice(at, 0, G);
+  ug.sel = [at];
+  ug.multi = false;
+  toast(mode === "union" ? "🔗 합쳤어요 (하나의 모양처럼 테두리가 이어져요)" : mode === "cut" ? "✂️ 뺐어요 (첫 도형에서 나머지 모양을 팠어요)" : "📦 묶었어요");
+  ugChanged();
+}
+function ugUngroup() {
+  const sp = ugCur();
+  const i = ug.sel[0];
+  const g = sp.items[i];
+  if (!g || g.t !== "g") return;
+  ugSnap();
+  const Mg = mFromP(g);
+  const out = g.kids.map((k) => {
+    const { m, ...rest } = k;
+    const p = mToP(mMul(Mg, m));
+    const o = { ...rest, ...p };
+    if (g.mode !== "group" && o.t !== "g") { o.f = UGC_SHAPES[o.t].open ? "none" : g.f; o.s = g.s; o.sw = g.sw; }
+    return o;
+  });
+  sp.items.splice(i, 1, ...out);
+  ug.sel = out.map((_, k) => i + k);
+  ugChanged();
+}
+function ugReorder(dir) {
+  const sp = ugCur();
+  if (ug.sel.length !== 1) return;
+  const i = ug.sel[0];
+  const j = dir === "top" ? sp.items.length - 1 : dir === "bottom" ? 0 : i + dir;
+  if (j < 0 || j >= sp.items.length || j === i) return;
+  ugSnap();
+  const [it] = sp.items.splice(i, 1);
+  sp.items.splice(j, 0, it);
+  ug.sel = [j];
+  ugChanged();
+}
+function ugDuplicate() {
+  const items = ugSelItems();
+  if (!items.length) return;
+  const sp = ugCur();
+  if (sp.items.length + items.length > UGC_MAX_SHAPES) return toast(`한 그림에 도형은 ${UGC_MAX_SHAPES}개까지예요`);
+  ugSnap();
+  const copies = items.map((it) => ({ ...JSON.parse(JSON.stringify(it)), x: it.x + 10, y: it.y + 10 }));
+  const start = sp.items.length;
+  sp.items.push(...copies);
+  ug.sel = copies.map((_, k) => start + k);
+  ugChanged();
+}
+function ugDelete() {
+  if (!ug.sel.length) return;
+  ugSnap();
+  const sp = ugCur();
+  sp.items = sp.items.filter((_, i) => !ug.sel.includes(i));
+  ug.sel = [];
+  ugChanged();
+}
+function ugFlip() {
+  const items = ugSelItems();
+  if (!items.length) return;
+  ugSnap();
+  items.forEach((it) => { it.fx = !it.fx; });
+  ugChanged();
+}
+function ugCenter() {
+  const items = ugSelItems();
+  if (!items.length) return;
+  ugSnap();
+  const bb = ugcBBox(items);
+  items.forEach((it) => { it.x += 100 - bb.cx; it.y += 90 - bb.cy; });
+  ugChanged();
+}
+function swatches(cur, onPick, withNone) {
+  const row = el("div", "ugc-sw");
+  if (withNone) {
+    const n = el("button", "sw none" + (!cur || cur === "none" ? " on" : ""), "없음");
+    n.type = "button";
+    n.addEventListener("click", () => onPick(""));
+    row.append(n);
+  }
+  for (const c of UGC_COLORS) {
+    const b = el("button", "sw" + (String(cur).toUpperCase() === c ? " on" : ""));
+    b.type = "button";
+    b.style.background = c;
+    b.title = c;
+    b.addEventListener("click", () => onPick(c));
+    row.append(b);
+  }
+  // 직접 고르기
+  const lab = el("label", "sw pick");
+  lab.title = "다른 색";
+  lab.textContent = "🎨";
+  const inp = el("input");
+  inp.type = "color";
+  inp.value = UGC_COLOR_RE.test(cur) && cur.length === 7 ? cur : "#ff9f43";
+  inp.addEventListener("change", () => onPick(inp.value.toUpperCase()));
+  lab.append(inp);
+  row.append(lab);
+  return row;
+}
+function slider(label, min, max, step, val, onSet) {
+  const wrap = el("label", "ugc-slider");
+  wrap.append(el("span", "", label));
+  const r = el("input");
+  r.type = "range"; r.min = min; r.max = max; r.step = step; r.value = val;
+  let snapped = false;
+  r.addEventListener("input", () => { if (!snapped) { ugSnap(); snapped = true; } onSet(Number(r.value)); });
+  r.addEventListener("change", () => { snapped = false; });
+  wrap.append(r);
+  return wrap;
+}
+function abtn(text, fn, cls) {
+  const b = el("button", "ugc-ab" + (cls ? " " + cls : ""), text);
+  b.type = "button";
+  b.addEventListener("click", fn);
+  return b;
+}
+function ugRenderProps() {
+  const box = $("ugc-props");
+  const items = ugSelItems();
+  $("ugc-multi").classList.toggle("on", ug.multi);
+  $("ugc-multi").textContent = ug.multi ? `☑️ 여러 개 고르기 (${ug.sel.length})` : "☐ 여러 개 고르기";
+  if (!items.length) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const st = ugFirstStyle(items[0]);
+  const isOpenOnly = items.every((it) => it.t !== "g" && UGC_SHAPES[it.t].open);
+  const rows = [];
+  if (!isOpenOnly) rows.push(el("div", "ugc-pl", "색칠"), swatches(st.f, (c) => ugSetStyle("f", c || "none"), true));
+  rows.push(el("div", "ugc-pl", "테두리 · 선"), swatches(st.s, (c) => ugSetStyle("s", c), !isOpenOnly));
+  const sl = el("div", "ugc-sliders");
+  sl.append(
+    slider("굵기", 0, 12, 0.5, st.sw || 0, (v) => { const apply = (it) => { if (it.t === "g" && it.mode === "group") it.kids.forEach(apply); else it.sw = v; }; ugSelItems().forEach(apply); ugSaveDraft(); ugRenderStage(); ugRenderSlot(ug.slot); }),
+    slider("진하기", 0.1, 1, 0.05, items[0].o || 1, (v) => { ugSelItems().forEach((it) => { it.o = v; }); ugSaveDraft(); ugRenderStage(); ugRenderSlot(ug.slot); }),
+  );
+  if (items.length === 1) sl.append(slider("돌리기", -180, 180, 1, Math.round(((items[0].r || 0) + 540) % 360 - 180), (v) => { items[0].r = v; ugSaveDraft(); ugRenderStage(); ugRenderSlot(ug.slot); }));
+  rows.push(sl);
+  const acts = el("div", "ugc-acts2");
+  acts.append(abtn("⬆ 앞으로", () => ugReorder(1)), abtn("⬇ 뒤로", () => ugReorder(-1)), abtn("⏫ 맨 앞", () => ugReorder("top")), abtn("⏬ 맨 뒤", () => ugReorder("bottom")),
+    abtn("⇋ 뒤집기", ugFlip), abtn("⊕ 가운데", ugCenter), abtn("⧉ 복제", ugDuplicate), abtn("🗑 지우기", ugDelete, "danger"));
+  rows.push(acts);
+  const mix = el("div", "ugc-acts2 mix");
+  mix.append(abtn("🔗 합치기", () => ugMakeGroup("union")), abtn("✂️ 빼기", () => ugMakeGroup("cut")), abtn("📦 묶기", () => ugMakeGroup("group")));
+  if (items.length === 1 && items[0].t === "g") mix.append(abtn("💥 풀기", ugUngroup));
+  rows.push(mix);
+  if (ug.sel.length < 2) rows.push(el("p", "ugc-tip", "💡 합치기·빼기: '여러 개 고르기'를 켜고 도형을 2개 이상 누른 뒤 눌러요. 빼기는 처음 고른 도형에서 나머지 모양을 파내요."));
+  box.replaceChildren(...rows);
+}
+function ugRenderPalette() {
+  document.querySelectorAll("#ugc-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === ug.tab));
+  const box = $("ugc-palette");
+  const cell = (name, preview, fn) => {
+    const b = el("button", "ugc-pal");
+    b.type = "button";
+    b.append(preview, el("span", "", name));
+    b.addEventListener("click", fn);
+    return b;
+  };
+  if (ug.tab === "shape") {
+    box.replaceChildren(...Object.entries(UGC_SHAPES).map(([t, s]) => {
+      const sample = ugcShape(t, 100, 90, s.open ? 50 : 56, t === "line" ? 4 : s.open ? 30 : 56);
+      return cell(s.name, ugcThumb(sample), () => ugAdd([sample]));
+    }));
+  } else if (ug.tab === "face" || ug.tab === "deco") {
+    const src = ug.tab === "face" ? UGC_PARTS : UGC_DECO;
+    box.replaceChildren(...Object.values(src).map((p) => cell(p.name, ugcThumb(p.make()), () => ugAdd([p.make()]))));
+  } else if (ug.tab === "start") {
+    box.replaceChildren(...Object.values(UGC_START).map((p) => {
+      const sp = { ...ugcBlank(), items: p.make() };
+      const img = el("img", "ugc-th");
+      img.width = 44; img.height = 44; img.alt = "";
+      img.src = ugcDataUrl(sp, "");
+      return cell(p.name, img, () => {
+        if (ugCur().items.length && !confirm("지금 그림을 지우고 이 그림으로 시작할까요?")) return;
+        ugSnap();
+        ugCur().items = p.make();
+        ug.sel = [];
+        ugChanged();
+      });
+    }));
+  } else if (ug.tab === "bg") {
+    const sp = ugCur();
+    const set = (fn) => { ugSnap(); fn(sp); ugChanged(); ugRenderPalette(); };
+    const wrap = el("div", "ugc-bgbox");
+    const shapeRow = el("div", "ugc-acts2");
+    shapeRow.append(abtn((sp.bgs === "r" ? "✅ " : "") + "둥근 네모 바탕", () => set((s) => { s.bgs = "r"; })), abtn((sp.bgs === "c" ? "✅ " : "") + "동그라미 바탕", () => set((s) => { s.bgs = "c"; })));
+    const capRow = el("div", "ugc-acts2");
+    capRow.append(abtn((sp.cap.pos === "b" ? "✅ " : "") + "말 아래", () => set((s) => { s.cap.pos = "b"; })), abtn((sp.cap.pos === "t" ? "✅ " : "") + "말 위", () => set((s) => { s.cap.pos = "t"; })), abtn((sp.cap.pos === "n" ? "✅ " : "") + "말 숨기기", () => set((s) => { s.cap.pos = "n"; })));
+    wrap.append(el("div", "ugc-pl", "바탕색"), swatches(sp.bg, (c) => set((s) => { s.bg = c; }), true), shapeRow,
+      el("div", "ugc-pl", `말 '${UGC_WORDS[ug.slot]}' 상자 색`), swatches(sp.cap.f, (c) => set((s) => { s.cap.f = c || "#FFFFFF"; }), false),
+      el("div", "ugc-pl", "말 글자·테두리 색"), swatches(sp.cap.t, (c) => set((s) => { s.cap.t = c || UGC_INK; }), false), capRow,
+      el("div", "ugc-pl", "모든 칸에 똑같이"), abtn("📋 이 바탕·말 모양을 12칸 모두에", () => { const src = ugCur(); ug.slots.forEach((s) => { s.bg = src.bg; s.bgs = src.bgs; s.cap = { ...src.cap }; }); ugSaveDraft(); ugRenderSlots(); toast("12칸 모두 바꿨어요"); }));
+    box.replaceChildren(wrap);
+  }
+}
+// 손가락으로 옮기기·크기·돌리기
+function ugcStagePointer() {
+  const svg = $("ugc-svg");
+  svg.addEventListener("pointerdown", (e) => {
+    const sp = ugCur();
+    const p = ugPt(e);
+    const h = e.target.getAttribute && e.target.getAttribute("data-h");
+    if (h && ug.sel.length === 1) {
+      const it = sp.items[ug.sel[0]];
+      ug.drag = { kind: h, p0: p, it, start: { ...it }, snap: ugcPack(sp), moved: false };
+    } else {
+      const g = e.target.closest && e.target.closest("g[data-i]");
+      if (g) {
+        const i = Number(g.dataset.i);
+        if (ug.multi) {
+          ug.sel = ug.sel.includes(i) ? ug.sel.filter((k) => k !== i) : [...ug.sel, i];
+        } else if (!ug.sel.includes(i)) ug.sel = [i];
+        ug.drag = { kind: "move", p0: p, starts: ug.sel.map((k) => ({ it: sp.items[k], x: sp.items[k].x, y: sp.items[k].y })), snap: ugcPack(sp), moved: false };
+      } else {
+        if (!ug.multi) ug.sel = [];
+        ug.drag = null;
+      }
+      ugDrawUi();
+      ugRenderProps();
+    }
+    if (ug.drag) { try { svg.setPointerCapture(e.pointerId); } catch (err) { /* 괜찮음 */ } }
+    e.preventDefault();
+  });
+  svg.addEventListener("pointermove", (e) => {
+    const d = ug.drag;
+    if (!d) return;
+    const p = ugPt(e);
+    const dx = p[0] - d.p0[0], dy = p[1] - d.p0[1];
+    if (!d.moved && Math.hypot(dx, dy) < 1.5) return;
+    d.moved = true;
+    if (d.kind === "move") {
+      d.starts.forEach((s) => { s.it.x = Math.round((s.x + dx) * 2) / 2; s.it.y = Math.round((s.y + dy) * 2) / 2; });
+    } else {
+      const it = d.it, s0 = d.start;
+      const cx = s0.x, cy = s0.y;
+      if (d.kind === "k") {
+        const k = Math.max(0.05, Math.hypot(p[0] - cx, p[1] - cy) / Math.max(1, Math.hypot(d.p0[0] - cx, d.p0[1] - cy)));
+        it.w = Math.max(2, s0.w * k); it.h = Math.max(2, s0.h * k);
+      } else if (d.kind === "e" || d.kind === "s") {
+        const r = ((s0.r || 0) * Math.PI) / 180;
+        const lx = (p[0] - cx) * Math.cos(r) + (p[1] - cy) * Math.sin(r);
+        const ly = -(p[0] - cx) * Math.sin(r) + (p[1] - cy) * Math.cos(r);
+        if (d.kind === "e") it.w = Math.max(2, Math.abs(lx) * 2); else it.h = Math.max(2, Math.abs(ly) * 2);
+      } else if (d.kind === "r") {
+        let a = (Math.atan2(p[1] - cy, p[0] - cx) * 180) / Math.PI + 90;
+        const snapA = Math.round(a / 45) * 45;
+        if (Math.abs(a - snapA) < 6) a = snapA; // 45도 근처는 딱 맞춤
+        it.r = Math.round(a);
+      }
+    }
+    ugRenderStage();
+  });
+  const end = () => {
+    const d = ug.drag;
+    ug.drag = null;
+    if (!d || !d.moved) return;
+    ug.undo.push({ slot: ug.slot, s: d.snap });
+    ug.redo = [];
+    ugSaveDraft();
+    ugRenderSlot(ug.slot);
+    ugRenderProps();
+  };
+  svg.addEventListener("pointerup", end);
+  svg.addEventListener("pointercancel", end);
+}
+async function ugcSubmit() {
+  const name = $("ugc-name").value.trim();
+  if (!name) { $("ugc-name").focus(); return toast("이모티콘 이름을 써 주세요"); }
+  const empty = ug.slots.map((s, i) => (s.items.length ? null : UGC_WORDS[i])).filter(Boolean);
+  if (empty.length) { ug.slot = UGC_WORDS.indexOf(empty[0]); ug.sel = []; ugRenderAll(); return toast(`아직 안 그린 칸이 있어요: ${empty.join(", ")}`); }
+  const items = ug.slots.map(ugcPack);
+  if (items.some((s) => s.length > UGC_MAX_LEN)) return toast("그림 하나가 너무 복잡해요. 도형을 조금 줄여 주세요");
+  if (!creatorMode && (myCoins.n || 0) < UGC_COST) return toast(`🪙 ${UGC_COST - (myCoins.n || 0)}코인이 더 필요해요`);
+  if (!confirm(`"${name}" 이모티콘 12개를 ${creatorMode ? "만들까요? (제작자는 무료)" : `${UGC_COST}코인에 만들까요?\n내 코인: ${myCoins.n} → ${myCoins.n - UGC_COST}`}\n\n만든 뒤엔 고칠 수 없어요. 제작자가 뽑으면 그때부터 모두가(나도) 쓸 수 있어요.`)) return;
+  const btn = $("ugc-done");
+  btn.disabled = true;
+  try {
+    const ref = doc(collection(db, "ugc"));
+    const batch = writeBatch(db);
+    batch.set(ref, { owner: myPhone, nick: String((me && me.nickname) || "").slice(0, 12), name: name.slice(0, 12), month: kstMonth(), items, at: serverTimestamp(), picked: false });
+    if (!creatorMode) {
+      const cref = coinRef(myPhone);
+      if (!(await getDoc(cref)).exists()) await setDoc(cref, { n: 0, streak: 0, packs: {} });
+      batch.update(cref, { n: increment(-UGC_COST), lastUgc: ref.id });
+    }
+    await batch.commit();
+    try { localStorage.removeItem(UGC_DRAFT()); } catch (e) { /* 괜찮음 */ }
+    closeModal("ugc-maker");
+    confetti();
+    toast(creatorMode ? `🎉 "${name}" 완성! 이모티콘 창 🎨 탭에서 볼 수 있어요` : `🎉 "${name}" 완성! 제작자가 뽑으면 모두가 쓸 수 있어요 🏆`);
+    ugcLoadLists(true).then((ok) => { if (ok && shopOpen()) renderShop(); });
+  } catch (err) {
+    console.warn(err);
+    toast("만들지 못했어요 (코인이 부족하거나 Firestore 규칙 확인)");
+  }
+  btn.disabled = false;
+}
+function kstMonth(t) { return new Date((t || Date.now()) + 9 * 3600000).toISOString().slice(0, 7); }
+
+$("ugc-close").addEventListener("click", () => { closeModal("ugc-maker"); toast("그리던 건 저장해 뒀어요. 다음에 이어서 그려요"); });
+$("ugc-name").addEventListener("input", () => { ug.name = $("ugc-name").value; ugSaveDraft(); });
+$("ugc-done").addEventListener("click", ugcSubmit);
+$("ugc-undo").addEventListener("click", () => ugUndo(false));
+$("ugc-redo").addEventListener("click", () => ugUndo(true));
+$("ugc-multi").addEventListener("click", () => { ug.multi = !ug.multi; if (!ug.multi && ug.sel.length > 1) ug.sel = ug.sel.slice(-1); ugDrawUi(); ugRenderProps(); });
+$("ugc-copy").addEventListener("click", () => {
+  if (ug.slot === 0) return toast("첫 칸이라 가져올 앞 칸이 없어요");
+  const prev = ug.slots[ug.slot - 1];
+  if (!prev.items.length) return toast("앞 칸이 비어 있어요");
+  if (ugCur().items.length && !confirm(`'${UGC_WORDS[ug.slot - 1]}' 그림을 가져올까요? 지금 그림은 바뀌어요 (되돌리기 가능)`)) return;
+  ugSnap();
+  ug.slots[ug.slot] = ugcParse(ugcPack(prev));
+  ug.sel = [];
+  ugChanged();
+  toast(`'${UGC_WORDS[ug.slot - 1]}' 그림을 가져왔어요. 표정만 바꿔 보세요!`);
+});
+$("ugc-clear").addEventListener("click", () => {
+  if (!ugCur().items.length) return;
+  if (!confirm("이 칸 그림을 다 지울까요? (되돌리기 가능)")) return;
+  ugSnap();
+  ugCur().items = [];
+  ug.sel = [];
+  ugChanged();
+});
+document.querySelectorAll("#ugc-tabs button").forEach((b) => b.addEventListener("click", () => { ug.tab = b.dataset.t; ugRenderPalette(); }));
+ugcStagePointer();
+// 컴퓨터: 지우기·되돌리기 단축키
+document.addEventListener("keydown", (e) => {
+  if ($("ugc-maker").classList.contains("hidden") || e.target.closest("input, textarea")) return;
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); ugDelete(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); ugUndo(e.shiftKey); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); ugDuplicate(); }
+  else if (e.key.startsWith("Arrow") && ug.sel.length) {
+    e.preventDefault();
+    const step = e.shiftKey ? 5 : 1;
+    const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    ugSnap();
+    ugSelItems().forEach((it) => { it.x += dx; it.y += dy; });
+    ugChanged();
+  }
+});
+
+// ================= 상점: 이모티콘 만들기 칸 =================
+function ugcShopRows() {
+  const rows = [el("h4", "shop-h", "🎨 내 이모티콘 만들기")];
+  const card = el("div", "shop-item special ugc-card");
+  const head = el("div", "head");
+  head.append(el("span", "nm", "나만의 이모티콘 12개"), el("span", "tag", "NEW"), el("span", "price", creatorMode ? "제작자 무료" : "🪙 " + UGC_COST));
+  const words = el("div", "ugc-words", UGC_WORDS.join(" · "));
+  const help = el("p", "oc-help", "도형·눈·입을 골라 붙이고, 색칠하고, 합치고 빼서 직접 그려요. 매달 제작자가 뽑은 이모티콘만 온챗 모두가(만든 사람도) 쓸 수 있어요! 🏆");
+  let draft = false;
+  try { draft = !!localStorage.getItem(UGC_DRAFT()); } catch (e) { draft = false; }
+  const b = el("button", "btn", draft ? "✏️ 그리던 것 이어서 그리기" : "🎨 만들기 시작");
+  b.type = "button";
+  b.addEventListener("click", ugcOpenMaker);
+  card.append(head, words, help, b);
+  rows.push(card);
+  if (ugcMine.length) {
+    rows.push(el("p", "oc-help", "내가 만든 이모티콘"));
+    for (const v of ugcMine) {
+      const it = el("div", "shop-item");
+      const h = el("div", "head");
+      h.append(el("span", "nm", v.name), el("span", "tag", v.picked ? "🏆 뽑힘 · 모두가 써요" : "⏳ 심사 기다리는 중"));
+      const strip = el("div", "strip");
+      strip.replaceChildren(...v.specs.slice(0, 6).map((_, i) => ugcImg(v.id + ":" + i)));
+      it.append(h, strip);
+      rows.push(it);
+    }
+  }
+  return rows;
+}
+
+// ================= 제작자: 이달의 이모티콘 고르기 =================
+let ugcReviewMonth = "";
+async function ugcOpenReview() {
+  if (!creatorMode) return;
+  ugcReviewMonth = ugcReviewMonth || kstMonth();
+  $("ugc-review-month").value = ugcReviewMonth;
+  openModal("ugc-review-modal");
+  await ugcLoadReview();
+}
+async function ugcLoadReview() {
+  const box = $("ugc-review-list");
+  box.replaceChildren(el("p", "oc-help", "불러오는 중..."));
+  try {
+    const snap = await getDocs(query(collection(db, "ugc"), where("month", "==", ugcReviewMonth)));
+    const list = snap.docs.map((d) => ugcFromDoc(d.id, d.data())).sort((a, b) => Number(b.picked) - Number(a.picked) || b.at - a.at);
+    list.forEach((v) => ugcCache.set(v.id, v));
+    $("ugc-review-sum").textContent = `${ugcReviewMonth} · 만든 것 ${list.length}개 · 뽑은 것 ${list.filter((v) => v.picked).length}개`;
+    if (!list.length) { box.replaceChildren(el("p", "oc-help", "이 달에 만든 이모티콘이 없어요.")); return; }
+    box.replaceChildren(...list.map((v) => {
+      const card = el("div", "ugc-rv" + (v.picked ? " picked" : ""));
+      const h = el("div", "ugc-rv-h");
+      h.append(el("b", "", (v.picked ? "🏆 " : "") + v.name), el("span", "", `${v.nick} · ${new Date(v.at || Date.now()).toLocaleDateString("ko-KR")}`));
+      const grid = el("div", "ugc-rv-grid");
+      grid.replaceChildren(...v.specs.map((sp, i) => { const img = el("img"); img.alt = UGC_WORDS[i]; img.src = ugcDataUrl(sp, UGC_WORDS[i]); return img; }));
+      const acts = el("div", "ugc-acts2");
+      const pick = abtn(v.picked ? "↩ 뽑기 취소" : "⭐ 뽑기 (모두가 쓰게)", async () => {
+        pick.disabled = true;
+        try {
+          await updateDoc(doc(db, "ugc", v.id), { picked: !v.picked, pickedAt: Date.now() });
+          toast(v.picked ? "뽑기를 취소했어요" : `🏆 "${v.name}"을(를) 뽑았어요! 이제 모두가 쓸 수 있어요`);
+          ugcListAt = 0;
+          ugcLoadReview();
+        } catch (err) { console.warn(err); toast("바꾸지 못했어요 (Firestore 규칙 확인)"); pick.disabled = false; }
+      }, v.picked ? "" : "primary");
+      const del = abtn("🗑 지우기", async () => {
+        if (!confirm(`"${v.name}" (${v.nick})을(를) 지울까요? 코인은 돌려주지 않아요.`)) return;
+        try { await deleteDoc(doc(db, "ugc", v.id)); ugcCache.delete(v.id); toast("지웠어요"); ugcLoadReview(); } catch (err) { console.warn(err); toast("지우지 못했어요"); }
+      }, "danger");
+      acts.append(pick, del);
+      card.append(h, grid, acts);
+      return card;
+    }));
+  } catch (err) {
+    console.warn(err);
+    box.replaceChildren(el("p", "oc-help", "불러오지 못했어요 (Firestore 규칙 확인)"));
+  }
+}
+$("ugc-review-row").addEventListener("click", ugcOpenReview);
+$("ugc-review-month").addEventListener("change", () => { ugcReviewMonth = $("ugc-review-month").value || kstMonth(); ugcLoadReview(); });
+
+/* ================= 알림 그림: 보낸 사람 프로필 사진 + 테두리 =================
+ * 알림 서버가 보내는 알림에 아주 작은 프로필 사진(thumb, 56×56)을 같이 넣어요.
+ * 폰(서비스 워커)이 사진을 동그랗게 자르고 테두리를 그려서 알림 그림으로 써요.
+ * (아이폰은 웹앱 알림 그림을 못 바꿔서 늘 온챗 마크)
+ * users/{번호}.thumb = 작은 사진, thumbFor = 어떤 사진으로 만든 건지 (사진이 바뀌면 다시 만듦)
+ */
+let thumbBusy = false;
+let thumbFailed = null;
+function photoSig(photo) { return photo ? `${photo.length}:${photo.slice(-16)}` : ""; }
+async function makeThumb(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const c = document.createElement("canvas");
+  c.width = c.height = 56;
+  const g = c.getContext("2d");
+  const s = Math.min(img.naturalWidth, img.naturalHeight);
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, 56, 56);
+  g.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, 56, 56);
+  for (const q of [0.72, 0.6, 0.5, 0.4, 0.3]) {
+    const url = c.toDataURL("image/jpeg", q);
+    if (url.length <= 2600) return url;
+  }
+  return "";
+}
+async function syncThumb() {
+  if (!me || !myPhone || thumbBusy) return;
+  const photo = safeImage(me.photo || "");
+  const sig = photoSig(photo);
+  if ((me.thumbFor || "") === sig && (!!me.thumb === !!photo)) return;
+  if (thumbFailed === sig) return; // 이미 실패한 사진은 다시 안 함 (규칙이 막으면 계속 쓰지 않게)
+  thumbBusy = true;
+  try {
+    const thumb = photo ? await makeThumb(photo) : "";
+    await updateDoc(doc(db, "users", myPhone), { thumb, thumbFor: sig });
+  } catch (err) { thumbFailed = sig; console.warn("알림용 작은 사진을 못 만들었어요", err); }
+  thumbBusy = false;
+}
