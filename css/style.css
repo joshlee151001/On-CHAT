@@ -1536,7 +1536,7 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 .ugc-slot.on { border-color: var(--primary); background: var(--primary-soft); color: var(--text); font-weight: 700; }
 .ugc-slot.done::after { content: "✓"; position: absolute; top: -4px; right: -3px; background: #51CF66; color: #fff; border-radius: 50%; width: 16px; height: 16px; font-size: 10px; line-height: 16px; text-align: center; }
 .ugc-stage { flex-shrink: 0; display: flex; justify-content: center; padding: 2px 10px; }
-#ugc-svg { width: min(100%, 42vh, 380px); aspect-ratio: 1; background: #fff; border-radius: 18px; box-shadow: 0 2px 10px rgba(0,0,0,.08); border: 1px solid var(--border); touch-action: none; user-select: none; -webkit-user-select: none; }
+#ugc-svg { -webkit-touch-callout: none; width: min(100%, 42vh, 380px); aspect-ratio: 1; background: #fff; border-radius: 18px; box-shadow: 0 2px 10px rgba(0,0,0,.08); border: 1px solid var(--border); touch-action: none; user-select: none; -webkit-user-select: none; }
 .ugc-acts { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px 4px; flex-shrink: 0; scrollbar-width: none; }
 .ugc-acts::-webkit-scrollbar { display: none; }
 .ugc-ab { flex: 0 0 auto; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); border-radius: 999px; padding: 7px 11px; font-size: 13px; white-space: nowrap; }
@@ -1582,3 +1582,123 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 .ugc-rv-grid img { width: 100%; aspect-ratio: 1; background: #fff; border-radius: 8px; }
 #ugc-review-month { margin-bottom: 4px; }
 .emo-item.locked img { opacity: .45; filter: grayscale(.6); }
+
+/* ===== ♟️ 체스 ===== */
+.bubble.chess { width: 230px; padding: 10px; background: var(--sheet) !important; color: var(--text) !important; border: 1.5px solid var(--primary); text-align: center; }
+.ch-title { font-weight: 800; font-size: 14px; margin-bottom: 6px; }
+.ch-mini { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); width: 100%; aspect-ratio: 1; border-radius: 6px; overflow: hidden; border: 1px solid rgba(0,0,0,.15); }
+.ch-mini .sq, .chess-board .sq { display: flex; align-items: center; justify-content: center; position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.ch-mini .pc { font-size: 22px; line-height: 1; }
+.sq.l { background: #F0D9B5; } .sq.d { background: #B58863; }
+.sq.hl.l { background: #F7EC74; } .sq.hl.d { background: #DAC34B; }
+.pc { font-family: "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", "DejaVu Sans", serif; font-variant-emoji: text; }
+.pc.w { color: #fff; text-shadow: 0 0 1px #000, 0 0 1px #000, 0 1px 1px #000; }
+.pc.b { color: #1d1d1d; }
+.ch-names { font-size: 12px; margin-top: 6px; color: var(--text-sub); }
+.ch-state { font-size: 13.5px; font-weight: 800; margin: 4px 0 8px; }
+.chess-sheet { max-width: 480px; }
+.chess-player { font-size: 14px; font-weight: 700; padding: 6px 2px; min-height: 30px; letter-spacing: 1px; }
+.chess-wrap { position: relative; }
+.chess-board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); width: 100%; aspect-ratio: 1; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.15); user-select: none; -webkit-user-select: none; }
+.chess-board .sq { border: 0; padding: 0; margin: 0; cursor: pointer; }
+.chess-board .pc { font-size: min(9.5vw, 46px); line-height: 1; pointer-events: none; }
+.chess-board .sq.sel { box-shadow: inset 0 0 0 4px #2F9E44; }
+.chess-board .sq.incheck { background-image: radial-gradient(circle, rgba(255,90,90,.95) 0%, rgba(224,49,49,.75) 45%, transparent 75%); }
+.chess-board .sq.dot::after { content: ""; width: 28%; height: 28%; border-radius: 50%; background: rgba(20,80,30,.45); position: absolute; }
+.chess-board .sq.cap::after { content: ""; position: absolute; inset: 4%; border-radius: 50%; border: 4px solid rgba(20,80,30,.5); }
+.chess-board .rk, .chess-board .fl { position: absolute; font-size: 9px; font-style: normal; opacity: .7; pointer-events: none; color: #5c4020; }
+.chess-board .rk { left: 2px; top: 1px; } .chess-board .fl { right: 2px; bottom: 0; }
+.chess-promo { position: absolute; inset: 30% 10%; background: var(--sheet); border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.3); display: flex; align-items: center; justify-content: space-around; z-index: 2; }
+.chess-promo.hidden { display: none; }
+.chess-promo button { font-size: 42px; border: 0; background: none; font-family: "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", serif; }
+.chess-state { text-align: center; font-weight: 800; font-size: 15px; margin: 6px 0; }
+.chess-state.mine { color: #2F9E44; }
+.chess-moves { font-size: 12px; color: var(--text-sub); max-height: 60px; overflow-y: auto; margin-bottom: 8px; word-break: break-all; }
+#chess-resign { width: 100%; }
+
+/* ===== 🎬 동영상 ===== */
+.bubble.video-b { padding: 4px; max-width: 240px; background: #000 !important; position: relative; }
+.bubble.video-b video { display: block; width: 100%; max-height: 360px; border-radius: 12px; background: #000; }
+.video-dur { position: absolute; left: 10px; top: 10px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; padding: 2px 7px; border-radius: 10px; pointer-events: none; }
+.video-gone { color: #ddd; font-size: 13px; padding: 18px 12px; }
+.video-status { position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: rgba(20,20,20,.88); color: #fff; padding: 10px 16px; border-radius: 20px; font-size: 14px; z-index: 60; white-space: nowrap; }
+.video-status.hidden { display: none; }
+
+/* ===== 📍 위치 ===== */
+.bubble.loc-b { padding: 6px; width: 240px; background: var(--sheet) !important; color: var(--text) !important; }
+.loc-map { position: relative; width: 228px; height: 150px; overflow: hidden; border-radius: 10px; background: #e8eef2; }
+.loc-inner { position: absolute; left: 0; top: 0; width: 768px; height: 768px; }
+.loc-inner img { position: absolute; width: 256px; height: 256px; }
+.loc-pin { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -92%); font-size: 30px; filter: drop-shadow(0 2px 2px rgba(0,0,0,.35)); }
+.loc-copy { position: absolute; right: 3px; bottom: 2px; font-size: 8.5px; background: rgba(255,255,255,.75); padding: 0 3px; border-radius: 3px; color: #333; }
+.loc-sub { font-size: 12.5px; margin: 6px 4px 4px; font-weight: 600; }
+.loc-links { display: flex; gap: 6px; }
+.loc-links a { flex: 1; text-align: center; padding: 7px 0; border-radius: 10px; background: var(--input-bg); color: var(--text); font-size: 13px; text-decoration: none; font-weight: 600; border: 1px solid var(--border); }
+
+/* ===== 📝 나와의 채팅 버튼 ===== */
+#self-chat-btn { font-size: 19px; margin-left: auto; }
+#self-chat-btn + #open-new-chat { margin-left: 0; }
+
+/* ===== 🪟 컴퓨터: 채팅방 여러 개 같이 보기 ===== */
+#chat-back .i-x { display: none; }
+.pane-mode #chat-back .i-back, body.multi-on.layout-desktop #chat-back .i-back { display: none; }
+.pane-mode #chat-back .i-x, body.multi-on.layout-desktop #chat-back .i-x { display: block; }
+.pane-box { display: none; }
+body.layout-desktop.has-panes #app:has(#main-screen:not(.hidden)) { max-width: min(100vw, calc(380px + 460px * (1 + var(--panes)))); }
+body.layout-desktop.has-panes .pane-box {
+  display: flex; position: absolute; top: 0; bottom: 0; right: 0; z-index: 6;
+  width: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes)));
+}
+body.layout-desktop.has-panes #chat-screen { right: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes))); }
+body.layout-desktop.has-panes #app:has(#main-screen:not(.hidden))::after { right: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes))); }
+.pane { flex: 1; min-width: 0; border-left: 1px solid var(--border); position: relative; background: var(--chat-bg); }
+.pane iframe { width: 100%; height: 100%; border: 0; display: block; }
+.pane.flash { animation: paneFlash .7s; }
+@keyframes paneFlash { 0%, 100% { box-shadow: inset 0 0 0 0 var(--primary); } 30% { box-shadow: inset 0 0 0 4px var(--primary); } }
+/* 옆 칸 안: 채팅방 하나만 꽉 차게 */
+.pane-mode #main-screen, .pane-mode .tabbar { display: none !important; }
+.pane-mode #chat-screen { left: 0 !important; right: 0 !important; }
+.pane-mode #app { max-width: none !important; box-shadow: none !important; }
+.pane-mode #app::after { display: none !important; }
+
+/* ===== ♟️ 게임챗 (체스 + 비디오챗) ===== */
+.game-ic { font-size: 19px; }
+.call-btn .game-c { font-size: 28px; }
+.call-btn.on .game-c { background: #fff; }
+.chess-foot { display: flex; flex-direction: column; gap: 6px; }
+/* 게임챗 = 한 화면: 위에 영상 띠(상대 크게 + 나 작게 + 버튼), 아래에 체스 판 */
+body.gamechat { --gv: min(36vh, 300px); --gw: min(100%, 560px); }
+.call-screen.game-mode { inset: 0 auto auto 50%; transform: translateX(-50%); width: var(--gw); height: var(--gv); padding: 0; border-radius: 0 0 22px 22px; overflow: hidden; z-index: 70; justify-content: flex-end; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+.call-screen.game-mode .call-who { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 12px; right: auto; z-index: 3; text-align: left; display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.38); backdrop-filter: blur(6px); padding: 5px 12px 5px 5px; border-radius: 999px; }
+.call-screen.game-mode .call-who .avatar { width: 30px; height: 30px; border-radius: 11px; font-size: 13px; margin: 0; border-width: 1.5px; box-shadow: none; animation: none; }
+.call-screen.game-mode.has-remote .call-who .avatar { display: flex; }
+.call-screen.game-mode .call-brand { display: none; }
+.call-screen.game-mode #call-name { font-size: 13px; text-shadow: none; }
+.call-screen.game-mode #call-status { font-size: 11.5px; margin: 0; opacity: .9; }
+.call-screen.game-mode .call-who > div:not(.avatar):not(.call-hint) { line-height: 1.2; }
+.call-screen.game-mode .call-hint { display: none !important; }
+.call-screen.game-mode.video .call-local { top: calc(10px + env(safe-area-inset-top)); right: 10px; width: 74px; height: 104px; border-radius: 14px; }
+.call-screen.game-mode .call-actions { position: relative; z-index: 2; gap: 12px; padding: 10px 8px 12px; background: linear-gradient(transparent, rgba(0,0,0,.6)); }
+.call-screen.game-mode .call-btn { gap: 0; font-size: 0; }
+.call-screen.game-mode .call-btn .circle { width: 44px; height: 44px; }
+.call-screen.game-mode .call-btn .circle svg { width: 21px; height: 21px; }
+.call-screen.game-mode .call-btn .game-c { font-size: 20px; }
+.call-screen.game-mode .call-btn > span:not(.circle) { display: none; }
+/* 아래: 체스 판이 영상 띠 바로 밑에 붙어서 한 판처럼 */
+body.gamechat #chess-modal { background: var(--bg); align-items: stretch; justify-content: center; }
+body.gamechat #chess-modal .chess-sheet { width: var(--gw); max-width: none; margin: var(--gv) auto 0; height: calc(100% - var(--gv)); max-height: none; border-radius: 0; box-shadow: none; padding-top: 8px; display: flex; flex-direction: column; overflow-y: auto; animation: none; background: var(--bg); }
+body.gamechat #chess-modal .sheet-head { display: none; }
+body.gamechat .chess-player { padding: 3px 2px; min-height: 24px; font-size: 13px; display: flex; justify-content: space-between; }
+body.gamechat .chess-board { width: min(100%, calc(100dvh - var(--gv) - 190px)); margin: 0 auto; }
+body.gamechat .chess-state { margin: 6px 0 2px; }
+body.gamechat .chess-moves { max-height: 34px; margin-bottom: 4px; }
+body.gamechat #chess-gamechat { display: none !important; }
+body.gamechat .chess-foot { display: flex; flex-direction: row; gap: 8px; }
+#chess-gamechat, #chess-resign { width: 100%; }
+body.gamechat .chess-foot > button { flex: 1; }
+#chess-exit { display: none; }
+body.gamechat #chess-exit { display: block; }
+
+/* ===== 프로필 버튼 두 줄 ===== */
+.pv-actions.two-rows { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 8px; }
+.pv-actions.two-rows .btn { max-width: none; padding: 11px 4px; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

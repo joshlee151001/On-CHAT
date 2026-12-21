@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261217e";
+import { EMOTICONS } from "./emoticons.js?b=20261221e";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -17,6 +17,9 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDoc,
   setDoc,
@@ -77,11 +80,23 @@ function renderShownVersion() {
   if (sub) sub.textContent = `지금: ${shownVersion} · 모든 사람 설정에 보여요`;
 }
 setTimeout(renderShownVersion, 0);
+// 컴퓨터 "채팅방 여러 개 같이 보기": 옆 칸은 이 앱을 ?room=방&pane=1 로 한 번 더 띄운 창(iframe)이에요.
+// 그 안에서는 채팅방 하나만 보여 주고, 알림·전화 받기·예약 보내기 같은 건 바깥 창만 해요 (두 번 울리거나 두 번 보내지 않게)
+const PANE = new URLSearchParams(location.search).get("pane") === "1" && window.parent !== window;
+if (PANE) document.documentElement.classList.add("pane-mode");
 const PUSH_URL = "https://onchat.joshlee151001.workers.dev".replace(/\/$/, "");
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db = getFirestore(app);
+// 빨리 열리게: 지난번에 받은 채팅 목록·대화를 폰에 저장해 두고, 켜자마자 먼저 보여 줌 (그다음 서버 것으로 바뀜)
+// (옆 칸 창이 여러 개여도 같이 쓰게 multiple tab. 저장소를 못 쓰는 브라우저면 예전처럼)
+let db;
+try {
+  db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+} catch (e) {
+  console.warn("폰 저장소를 못 써서 예전 방식으로", e);
+  db = getFirestore(app);
+}
 const rtdb = getDatabase(app); // 접속 중 / 입력 중 표시용
 
 /* ================= 공통 도우미 ================= */
@@ -1700,11 +1715,11 @@ const LEGAL = {
       ["1. 온챗은 어떤 앱인가요", "온챗(OnChat)은 온챗팀이 만들어 무료로 운영하는 채팅 앱이에요. 무료 서버로 운영해서, 큰 회사 앱만큼 안정적이지 않을 수 있어요."],
       ["2. 가입", "전화번호, 비밀번호, 닉네임으로 가입해요. 다른 사람의 전화번호나 이름으로 가입하면 안 돼요. 만 14세 미만은 보호자(부모님)의 허락을 받고 써 주세요."],
       ["3. 하면 안 되는 것", "• 욕설, 괴롭힘, 따돌림, 협박\n• 다른 사람인 척하기\n• 음란하거나 폭력적인 사진·글 올리기\n• 광고·도배\n• 다른 사람의 개인정보를 허락 없이 올리기\n• 앱을 망가뜨리거나 규칙을 속이려는 행동\n• 법을 어기는 모든 행동"],
-      ["4. 신고와 정지", "나쁜 행동을 보면 신고할 수 있어요. 온챗팀는 신고를 확인하고, 약관을 어긴 사람을 일정 기간 또는 계속 정지시킬 수 있어요. 정지된 사람은 온챗 공식 채팅으로 문의할 수 있어요."],
-      ["5. 내가 올린 글과 사진", "메시지, 사진, 게시물의 책임은 올린 사람에게 있어요. 약관을 어긴 내용은 온챗팀가 지울 수 있어요."],
-      ["6. 온코인과 이모티콘", "온코인은 출석 등으로 받는 앱 안의 점수예요. 진짜 돈이 아니고, 돈으로 사거나 돈으로 바꿀 수 없어요. 환불도 없어요. 오류나 부정한 방법으로 얻은 코인은 온챗팀가 되돌릴 수 있고, 가격과 받는 방법은 바뀔 수 있어요."],
+      ["4. 신고와 정지", "나쁜 행동을 보면 신고할 수 있어요. 온챗팀은 신고를 확인하고, 약관을 어긴 사람을 일정 기간 또는 계속 정지시킬 수 있어요. 정지된 사람은 온챗 공식 채팅으로 문의할 수 있어요."],
+      ["5. 내가 올린 글과 사진", "메시지, 사진, 게시물의 책임은 올린 사람에게 있어요. 약관을 어긴 내용은 온챗팀이 지울 수 있어요."],
+      ["6. 온코인과 이모티콘", "온코인은 출석 등으로 받는 앱 안의 점수예요. 진짜 돈이 아니고, 돈으로 사거나 돈으로 바꿀 수 없어요. 환불도 없어요. 오류나 부정한 방법으로 얻은 코인은 온챗팀이 되돌릴 수 있고, 가격과 받는 방법은 바뀔 수 있어요."],
       ["7. 서비스가 바뀌거나 멈출 수 있어요", "무료 서버를 쓰기 때문에 앱이 느려지거나 잠시 멈출 수 있고, 기능이 바뀌거나 서비스가 끝날 수 있어요. 드물게 메시지나 사진이 사라질 수도 있으니 중요한 것은 따로 보관해 주세요. 오래된 사진은 자동으로 지워질 수 있어요."],
-      ["8. 책임", "온챗팀는 앱을 안전하게 만들려고 노력하지만, 무료로 제공하는 앱이라 사용 중 생긴 손해를 책임지기 어려워요. 사용자끼리 생긴 문제는 당사자끼리 해결해야 해요."],
+      ["8. 책임", "온챗팀은 앱을 안전하게 만들려고 노력하지만, 무료로 제공하는 앱이라 사용 중 생긴 손해를 책임지기 어려워요. 사용자끼리 생긴 문제는 당사자끼리 해결해야 해요."],
       ["9. 탈퇴", "설정에서 언제든 탈퇴할 수 있어요. 탈퇴하면 되돌릴 수 없어요."],
       ["10. 약관이 바뀌면", "약관이 바뀌면 온챗 공지로 알려드려요. 바뀐 뒤에도 계속 쓰면 동의한 것으로 봐요."],
       ["문의", "설정 → 온챗(공식) 채팅으로 보내 주세요."],
@@ -1715,8 +1730,8 @@ const LEGAL = {
     parts: [
       ["1. 모으는 정보", "• 가입할 때: 전화번호, 비밀번호, 닉네임 (이메일은 받지 않아요. 로그인에 쓰는 계정 주소는 앱이 전화번호로 알아서 만들어요)\n• 내가 넣으면: 프로필 사진, 배경, 상태 메시지, 생일(월·일)\n• 쓰는 동안: 친구 목록, 차단 목록, 메시지·사진·음성·투표, 게시물·댓글·공감, 신고 내용, 온코인과 출석 기록, 접속 상태(접속 중인지, 마지막 접속 시각)\n• 알림을 켜면: 그 기기로 알림을 보내기 위한 주소\n• 하루에 메시지가 몇 개 오갔는지 같은 숫자 통계\n\n위치 정보와 폰 주소록은 모으지 않아요."],
       ["2. 왜 모으나요", "로그인, 친구 찾기, 대화 전달, 알림 보내기, 신고 처리와 나쁜 사용 막기, 오류 고치기에만 써요. 광고에 쓰지 않고, 다른 곳에 팔지 않아요."],
-      ["3. 어디에 보관하나요", "• 계정·프로필·메시지: Google Firebase (구글의 서버)\n• 알림용 기기 주소: Cloudflare (알림 서버)\n• 앱 파일: GitHub Pages\n\n이 회사들의 서버는 한국 밖에 있을 수 있어요. 비밀번호는 구글이 암호화해서 보관하고 온챗팀는 볼 수 없어요."],
-      ["4. 누가 볼 수 있나요", "프로필(닉네임, 사진, 상태 메시지, 생일)은 다른 사용자에게 보여요. 메시지는 그 채팅방에 있는 사람들이 봐요. 게시물은 내가 고른 공개 범위대로 보여요.\n메시지는 서버에 저장되고, 보내는 사람과 받는 사람만 풀 수 있는 방식(종단간 암호화)은 아니에요. 온챗팀는 신고를 처리하거나 오류를 고칠 때 필요한 만큼만 확인해요."],
+      ["3. 어디에 보관하나요", "• 계정·프로필·메시지: Google Firebase (구글의 서버)\n• 알림용 기기 주소: Cloudflare (알림 서버)\n• 앱 파일: GitHub Pages\n\n이 회사들의 서버는 한국 밖에 있을 수 있어요. 비밀번호는 구글이 암호화해서 보관하고 온챗팀은 볼 수 없어요."],
+      ["4. 누가 볼 수 있나요", "프로필(닉네임, 사진, 상태 메시지, 생일)은 다른 사용자에게 보여요. 메시지는 그 채팅방에 있는 사람들이 봐요. 게시물은 내가 고른 공개 범위대로 보여요.\n메시지는 서버에 저장되고, 보내는 사람과 받는 사람만 풀 수 있는 방식(종단간 암호화)은 아니에요. 온챗팀은 신고를 처리하거나 오류를 고칠 때 필요한 만큼만 확인해요."],
       ["5. 언제까지 보관하나요", "탈퇴하면 프로필, 계정 연결, 친구·차단 목록, 내 게시물, 온코인 기록을 지워요. 이미 보낸 메시지는 대화 상대의 채팅방에 남아요. 신고·정지 기록과 온챗에 보낸 문의는 같은 문제가 되풀이되지 않도록 남을 수 있어요."],
       ["6. 내 정보 고치기·지우기", "프로필은 프로필 편집에서 고칠 수 있고, 설정에서 탈퇴하면 위 5번대로 지워져요. 그 밖의 요청은 온챗(공식) 채팅으로 보내 주세요."],
       ["7. 어린이", "만 14세 미만은 보호자(부모님)의 허락을 받고 가입해 주세요. 보호자가 아이의 정보를 지워 달라고 하면 지워 드려요."],
@@ -2223,7 +2238,7 @@ const asCache = new Map();  // 방 id → { at, msgs }  5분 동안 다시 안 �
 let asBusy = false;
 
 function asText(m) {
-  if (m.deleted || m.type === "system" || m.type === "image" || m.type === "voice" || m.type === "emoticon" || m.type === "rps") return "";
+  if (m.deleted || m.type === "system" || m.type === "image" || m.type === "voice" || m.type === "emoticon" || m.type === "rps" || m.type === "chess" || m.type === "video" || m.type === "loc") return "";
   if (m.type === "poll") return [(m.poll || {}).q, ...(((m.poll || {}).opts) || [])].filter(Boolean).join(" ");
   return String(m.text || "");
 }
@@ -2335,7 +2350,7 @@ async function claimFirst(k) {
 }
 // 조건을 채웠으면 알아서 줌 (프로필 사진 · 생일)
 function checkFirstBonus() {
-  if (!myPhone || !me || !myCoins.loaded) return;
+  if (PANE || !myPhone || !me || !myCoins.loaded) return;
   if (!gotFirst("photo") && !firstFailed.has("photo") && safeImage(me.photo)) return void claimFirst("photo");
   if (!gotFirst("bday") && !firstFailed.has("bday") && bdayValid(me.birthday)) return void claimFirst("bday");
 }
@@ -2854,7 +2869,7 @@ $("sched-form").addEventListener("submit", async (e) => {
 });
 let schedBusy = false;
 async function runScheduled() {
-  if (schedBusy || !myPhone || !roomsLoaded) return;
+  if (PANE || schedBusy || !myPhone || !roomsLoaded) return;
   // 서버에 맡긴 건: 시간 지나고 3분이 넘었는데도 서버에 남아 있으면(서버 1분 자동 실행이 꺼져 있는 등) 이 폰이 대신 보냄
   const srvDue = schedAll().filter((x) => x.srv && x.at + 180000 <= Date.now());
   const due = schedAll().filter((x) => !x.srv && x.at <= Date.now());
@@ -3765,12 +3780,15 @@ function currentLayout() {
   return LAYOUTS.some(([k]) => k === v) ? v : "phone";
 }
 function applyLayout() {
-  const v = currentLayout();
+  const v = PANE ? "phone" : currentLayout(); // 옆 칸 안은 늘 채팅방 하나만
   document.body.classList.toggle("layout-tablet", v === "tablet");
   document.body.classList.toggle("layout-desktop", v === "desktop");
   const label = (LAYOUTS.find(([k]) => k === v) || LAYOUTS[0])[1];
   $("layout-value").textContent = label + " ›";
   $("layout-sub").textContent = v === "phone" ? "이 기기에서만 바뀌어요" : "왼쪽 목록 + 오른쪽 채팅방 (이 기기에서만)";
+  $("multi-row").classList.toggle("hidden", v !== "desktop");
+  if (v !== "desktop" && typeof closeAllPanes === "function") closeAllPanes();
+  if (typeof renderMultiRow === "function") renderMultiRow();
 }
 $("layout-row").addEventListener("click", () => {
   const v = currentLayout();
@@ -4959,6 +4977,10 @@ onAuthStateChanged(auth, async (user) => {
   const nowUser = auth.currentUser;
   if ((user && (!nowUser || nowUser.uid !== user.uid)) || (!user && nowUser)) return;
 
+  // 로그아웃하면 옆 칸들도 닫기 (옆 칸 안에서는 바깥 창에 닫아 달라고)
+  if (!user && PANE) { try { window.parent.postMessage({ type: "oc-pane-close" }, location.origin); } catch (e) { /* 괜찮음 */ } return; }
+  if (!user && typeof closeAllPanes === "function") closeAllPanes();
+
   if (!user) {
     if (myPhone) {
       cleanupSession();
@@ -5052,7 +5074,7 @@ function enterMain(phone) {
         .sort((a, b) => b.lastAt - a.lastAt);
       applyRoomFilter();
       if (currentRoom) applyRoomBg();   // 상대가 배경을 바꿨을 때
-      checkNewMessages();
+      checkNewMessages(snap.metadata.fromCache);
       hideSplash();
       if (!cleanupScheduled) {
         cleanupScheduled = true;
@@ -5088,9 +5110,11 @@ function enterMain(phone) {
     (err) => console.error(err)
   );
 
-  stopListeners = [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startCoins(phone), startBanWatch(phone)];
+  stopListeners = PANE
+    ? [stopMe, stopFriends, stopRooms, stopBlocked, startCoins(phone), startBanWatch(phone)] // 옆 칸: 전화 받기·공지·선물 알림은 바깥 창만
+    : [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startCoins(phone), startBanWatch(phone)];
   startPresence();
-  checkPushHealth();
+  if (!PANE) checkPushHealth();
 
   // 알림을 눌러서 열린 경우 그 방으로
   if (pendingOpenRoom) {
@@ -5304,8 +5328,13 @@ function updateAppBadge() {
 }
 
 // 방 목록이 바뀔 때마다: 내 안 읽음 수가 늘어난 방 = 새 메시지 도착
-function checkNewMessages() {
+function checkNewMessages(fromCache) {
   updateAppBadge();
+  // 폰에 저장해 둔 목록(서버 확인 전)은 화면만 그리고, 알림·처음 할 일은 서버 것이 온 뒤에
+  // (안 그러면 꺼져 있던 동안 온 메시지마다 켜자마자 띵동이 울림)
+  if (fromCache && !roomsLoaded) return;
+  if (!roomsLoaded && PANE) { roomsLoaded = true; for (const room of allRooms) seenUnread.set(room.id, myUnread(room)); return; }
+  if (PANE) { for (const room of allRooms) seenUnread.set(room.id, myUnread(room)); return; } // 옆 칸은 알림 안 함
   if (!roomsLoaded) { markActiveToday(); setTimeout(() => loadFeed(true), 4000); setTimeout(() => { if (!bdayChecked) { bdayChecked = true; checkBirthdays(); } }, 2500); loadOutbox(); updateOffline(); setTimeout(flushOutbox, 1500); setTimeout(runScheduled, 2500); setTimeout(maybeShowNews, 800); }
   const firstTime = !roomsLoaded;
   roomsLoaded = true;
@@ -5318,6 +5347,7 @@ function checkNewMessages() {
     if (!room.lastSender || room.lastSender === myPhone) continue;
     const watching = currentRoom && currentRoom.id === room.id && document.visibilityState === "visible";
     if (watching) continue;
+    if (panes && panes.some((x) => x.id === room.id) && document.visibilityState === "visible") continue; // 옆 칸에 띄워 둔 방
     if (isMuted(room)) continue; // 이 방 알림 끔
     notifyMessage(room);
   }
@@ -5576,11 +5606,11 @@ async function pushDiag(extraDelay) {
       const now = j.now || Date.now();
       if (j.cronAt === undefined) add(null, "예약 메시지 서버: 알림 서버를 새 버전으로 올리면 더 자세히 볼 수 있어요");
       else if (!j.cronAt) add(false, "예약 메시지 1분 시계: 한 번도 안 돌았어요 → Cloudflare 워커 → Settings → Trigger events 에 Cron(1분)을 넣어야 해요");
-      else add(now - j.cronAt < 12 * 60000, `예약 메시지 1분 시계: ${now - j.cronAt < 12 * 60000 ? "돌고 있어요" : "멈춘 것 같아요 → Cron 설정 확인"} (마지막 ${timeAgo(j.cronAt)})`);
+      else add(now - j.cronAt < 20 * 60000, `예약 메시지 1분 시계: ${now - j.cronAt < 20 * 60000 ? "돌고 있어요" : "멈춘 것 같아요 → Cron 설정 확인"} (마지막 ${timeAgo(j.cronAt)})`);
       const late = (j.list || []).filter((x) => x.at < now - 2 * 60000);
       add(late.length ? false : null, `서버에 맡긴 내 예약: ${(j.list || []).length}개${late.length ? `, 그중 ${late.length}개는 시간이 지났는데 아직 못 보냈어요` : ""}`);
       late.forEach((x) => x.why && add(false, `  "${x.text}" 못 보낸 이유: ${x.why}`));
-      (j.log || []).forEach((x) => add(false, `  최근 실패(${timeAgo(x.at)}): ${x.text ? '"' + x.text + '" ' : ""}${x.why}`));
+      (j.log || []).forEach((x) => add(!String(x.why).startsWith("❌"), `  최근 기록(${timeAgo(x.at)}): ${x.text ? '"' + x.text + '" ' : ""}${x.why}`));
     } else add(false, "예약 메시지 서버 확인 실패: " + (res ? res.status : "응답 없음"));
   } catch (e) { /* 괜찮음 */ }
   if (lastNotify) {
@@ -5723,7 +5753,7 @@ setTimeout(renderPushSettings, 0); // 아래쪽 설정(서비스 워커)이 준�
 // 메시지 보낸 뒤: 받는 사람들 폰으로 알림 보내 달라고 서버에 부탁 (실패해도 채팅엔 영향 없음)
 function requestPush(roomId, room, kind) {
   if (!PUSH_URL) return;
-  const skip = kind === "call" || kind === "video" ? [] : ((room && room.members) || []).filter((p) => {
+  const skip = kind === "call" || kind === "video" || kind === "game" ? [] : ((room && room.members) || []).filter((p) => {
     if (p === myPhone) return false;
     if (room.muted && room.muted[p]) return true; // 그 사람이 이 방 알림을 끔
     // 8명 이하 방은 서버가 기기마다 "보는 중"인지 확인해요 (컴퓨터로 보고 있어도 폰은 울리게)
@@ -6078,6 +6108,9 @@ function openProfile(user, isMe) {
       actions.append(edit);
     }
   } else if (isMe) {
+    const selfChat = el("button", "btn", "📝 나와의 채팅");
+    selfChat.addEventListener("click", () => { closeModal("profile-modal"); openSelfChat(); });
+    actions.append(selfChat);
     const edit = el("button", "btn ghost", "프로필 편집");
     edit.addEventListener("click", () => {
       closeModal("profile-modal");
@@ -6112,6 +6145,13 @@ function openProfile(user, isMe) {
         startCall(user.phone, true);
       });
       actions.append(vid);
+      const game = el("button", "btn ghost", "♟️ 게임챗");
+      game.title = "체스 두면서 비디오챗";
+      game.addEventListener("click", () => {
+        closeModal("profile-modal");
+        startGameChat(user.phone);
+      });
+      actions.append(game);
     }
 
     const block = el("button", "btn danger", "차단");
@@ -6456,7 +6496,12 @@ function isGroup(room) {
   return room.type === "group";
 }
 
+// 나와의 채팅: 1:1 방인데 두 칸이 다 나 (방 번호 "내번호_내번호")
+function isSelfRoom(room) {
+  return !!room && room.type === "dm" && String(room.id || "").split("_").every((p) => p === myPhone);
+}
 function roomTitle(room) {
+  if (isSelfRoom(room)) return "📝 나와의 채팅";
   if (room.name) return room.name;
   const others = otherMembers(room);
   if (others.length === 0) return isGroup(room) ? "대화상대 없음" : nameOf(dmPartner(room));
@@ -6538,7 +6583,7 @@ function renderRooms() {
       if (unread > 0) side.append(el("div", "badge", unread > 99 ? "99+" : String(unread)));
 
       row.append(makeRoomAvatar(room), info, side);
-      row.addEventListener("click", () => openRoom(room.id));
+      row.addEventListener("click", () => openRoomSmart(room.id));
       return makeSwipe(room, row);
     })
   );
@@ -6976,8 +7021,9 @@ function openRoom(id) {
         if (leavingRoomId === id) return;
         closeRoom();
         if (data.type === "dm") {
-          const partner = id.split("_").find((p) => p !== myPhone);
-          if (partner) openDm(await getUser(partner)); // 1:1은 다시 들어감
+          const partner = id.split("_").find((p) => p !== myPhone) || myPhone; // 나와의 채팅이면 나
+          if (partner === myPhone) openSelfChat();
+          else openDm(await getUser(partner)); // 1:1은 다시 들어감
         } else {
           toast("이미 나간 채팅방이에요");
         }
@@ -6990,8 +7036,9 @@ function openRoom(id) {
       fillTitle($("chat-title"), currentRoom);
       if (!isGroup(currentRoom)) watchPresence(dmPartner(currentRoom));
       else currentRoom.members.forEach(watchPresence);
-      $("call-btn").classList.toggle("hidden", isGroup(currentRoom) || !talkSupported());
-      $("video-btn").classList.toggle("hidden", isGroup(currentRoom) || !talkSupported());
+      $("call-btn").classList.toggle("hidden", isGroup(currentRoom) || isSelfRoom(currentRoom) || !talkSupported());
+      $("video-btn").classList.toggle("hidden", isGroup(currentRoom) || isSelfRoom(currentRoom) || !talkSupported());
+      $("game-chat-btn").classList.toggle("hidden", isGroup(currentRoom) || isSelfRoom(currentRoom) || !talkSupported());
       renderChatSub();
       renderDmBanner();
 
@@ -7140,7 +7187,10 @@ function closeRoom() {
   setInputBlocked(false);
 }
 
-$("chat-back").addEventListener("click", closeRoom);
+$("chat-back").addEventListener("click", () => {
+  if (PANE) { try { window.parent.postMessage({ type: "oc-pane-close", id: new URLSearchParams(location.search).get("room") }, location.origin); } catch (e) { /* 괜찮음 */ } return; }
+  closeRoom();
+});
 
 // 화면 왼쪽 끝에서 오른쪽으로 밀면 채팅방 → 목록 (아이폰 앱처럼)
 (() => {
@@ -7216,7 +7266,7 @@ $("chat-back").addEventListener("click", closeRoom);
 /* ================= 친구 아닌 사용자 / 차단 배너 (1:1 방) ================= */
 function renderDmBanner() {
   const banner = $("dm-banner");
-  if (!currentRoom || isGroup(currentRoom)) {
+  if (!currentRoom || isGroup(currentRoom) || isSelfRoom(currentRoom)) {
     banner.classList.add("hidden");
     setInputBlocked(false);
     return;
@@ -7435,6 +7485,12 @@ function renderMessages(forceBottom, applyKeep = false) {
       content = pollBubble(m);
     } else if (m.type === "rps") {
       content = rpsBubble(m);
+    } else if (m.type === "chess") {
+      content = chessBubble(m);
+    } else if (m.type === "video") {
+      content = videoBubble(m);
+    } else if (m.type === "loc") {
+      content = locBubble(m);
     } else if (m.type === "image" && !safeImage(m.image)) {
       content = expiredPhoto();
     } else if (m.type === "image") {
@@ -7877,6 +7933,7 @@ function openMessageMenu(m) {
   renderMenuReacts(m);
   if (m.type === "poll") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "📊 " + ((m.poll && m.poll.q) || ""); }
   if (m.type === "rps") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "✊ 가위바위보"; }
+  if (m.type === "chess" || m.type === "video" || m.type === "loc") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = m.text || ""; }
   openModal("msg-menu");
 }
 
@@ -8075,6 +8132,7 @@ $("mm-unsend").addEventListener("click", async () => {
   const wipe = { deleted: true, text: "", image: "" };
   if (m.type === "emoticon") { wipe.emo = ""; if (m.ugc) wipe.ugc = ""; }
   if (m.type === "voice") wipe.audio = "";
+  if (m.type === "video") { wipe.video = ""; wipe.poster = ""; }
   batch.update(doc(db, "rooms", room.id, "messages", m.id), wipe);
   if (room.lastAt === m.clientAt) {
     // 방 목록 미리보기도 바꿈
@@ -8562,6 +8620,7 @@ function onPresenceChange(phone) {
 // 1:1 방 제목 아래: "접속 중" / "5분 전 접속"
 function renderChatSub() {
   const sub = $("chat-sub");
+  if (isSelfRoom(currentRoom)) { sub.classList.remove("on"); sub.textContent = "메모·링크·사진을 나한테만 보내 둬요"; return; }
   if (!currentRoom || isGroup(currentRoom)) {
     sub.textContent = "";
     return;
@@ -8692,7 +8751,8 @@ function showCallScreen() {
   paintAvatar($("call-avatar"), u);
   $("call-name").textContent = u.nickname;
   $("call-screen").classList.toggle("video", !!call.video);
-  $("call-brand").textContent = call.video ? "VIDEOCHAT · 비디오챗" : "TALKCHAT · 톡챗";
+  $("call-brand").textContent = call.game ? "GAMECHAT · ♟️ 게임챗" : call.video ? "VIDEOCHAT · 비디오챗" : "TALKCHAT · 톡챗";
+  $("call-game").classList.toggle("hidden", !call.game);
   if (call.video && call.stream) {
     const vt = call.stream.getVideoTracks()[0];
     if (vt) showLocalVideo(vt, call.facing || "user");
@@ -8715,7 +8775,7 @@ function renderCallScreen() {
   $("call-cam").classList.toggle("on", !!call.camOff);
   $("call-flip").classList.toggle("hidden", incoming || !call.video);
   $("call-screen").classList.toggle("has-remote", !!call.remoteVideo && call.state === "connected");
-  const kind = call.video ? "비디오챗" : "톡챗";
+  const kind = call.game ? "♟️ 게임챗" : call.video ? "비디오챗" : "톡챗";
   let status = "";
   if (call.state === "ringing") status = call.role === "caller" ? `${kind} 거는 중...` : `${kind}이 왔어요`;
   else if (call.state === "connecting") status = "연결 중...";
@@ -9027,7 +9087,7 @@ async function keepAwake(on) {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && call) keepAwake(true); });
 
-async function startCall(partner, video = false) {
+async function startCall(partner, video = false, game = "") {
   if (!talkSupported()) return toast("이 브라우저는 톡챗을 지원하지 않아요");
   if (call) return toast("이미 톡챗 중이에요");
   if (!partner || partner === myPhone) return;
@@ -9040,7 +9100,7 @@ async function startCall(partner, video = false) {
   const withCam = stream.getVideoTracks().length > 0;
   const ref = doc(collection(db, "calls"));
   const roomId = [myPhone, partner].sort().join("_");
-  call = { id: ref.id, role: "caller", partner, roomId, stream, state: "ringing", stops: [], muted: false, startedAt: Date.now(), video: withCam, facing: "user" };
+  call = { id: ref.id, role: "caller", partner, roomId, stream, state: "ringing", stops: [], muted: false, startedAt: Date.now(), video: withCam, facing: "user", game: game || "" };
   if (withCam) { call.speaker = true; call.userSpeaker = true; } // 비디오챗은 처음부터 스피커
   const c = call;
   showCallScreen();
@@ -9059,10 +9119,12 @@ async function startCall(partner, video = false) {
       offer: { type: offer.type, sdp: offer.sdp },
       createdAt: Date.now(),
       video: withCam,
+      ...(c.game ? { game: c.game } : {}), // 게임챗: 같이 둘 체스 메시지 번호
     });
     c.docReady = true;
+    if (c.game) setGameMode(true);
     c.outbox.splice(0).forEach((cand) => sendCandidate(c, cand));
-    requestPush(roomId, { members: [myPhone, partner] }, withCam ? "video" : "call");
+    requestPush(roomId, { members: [myPhone, partner] }, c.game ? "game" : withCam ? "video" : "call");
     listenCandidates();
     c.stops.push(
       onSnapshot(ref, async (snap) => {
@@ -9120,7 +9182,7 @@ function listenIncomingCalls(phone) {
 async function showIncoming(id, data) {
   await getUser(data.caller);
   if (call) return;
-  call = { id, role: "callee", partner: data.caller, roomId: data.roomId, offer: data.offer, state: "ringing", stops: [], muted: false, docReady: true, video: !!data.video, facing: "user" };
+  call = { id, role: "callee", partner: data.caller, roomId: data.roomId, offer: data.offer, state: "ringing", stops: [], muted: false, docReady: true, video: !!data.video, facing: "user", game: typeof data.game === "string" && /^[A-Za-z0-9]{6,40}$/.test(data.game) ? data.game : "" };
   const c = call;
   showCallScreen();
   playTones("ring");
@@ -9177,6 +9239,7 @@ async function acceptCall() {
     listenCandidates();
     await flushCandidates();
     await updateDoc(doc(db, "calls", c.id), { state: "accepted", answer: { type: answer.type, sdp: answer.sdp }, acceptedAt: Date.now() });
+    if (c.game) openGameBoard(c); // 게임챗: 받자마자 체스 판 + 작은 영상 창
     $("call-audio").play().catch(() => {});
     clearTimeout(c.ringTimer);
     c.ringTimer = setTimeout(() => {
@@ -9211,6 +9274,7 @@ function finishCall(reason, byMe = false) {
   const c = call;
   if (!c) return;
   call = null;
+  setGameMode(false);
   keepAwake(false);
   stopTones();
   clearTimeout(c.ringTimer);
@@ -10549,7 +10613,7 @@ async function makeThumb(src) {
   return "";
 }
 async function syncThumb() {
-  if (!me || !myPhone || thumbBusy) return;
+  if (PANE || !me || !myPhone || thumbBusy) return;
   const photo = safeImage(me.photo || "");
   const sig = photoSig(photo);
   if ((me.thumbFor || "") === sig && (!!me.thumb === !!photo)) return;
@@ -10561,3 +10625,652 @@ async function syncThumb() {
   } catch (err) { thumbFailed = sig; console.warn("알림용 작은 사진을 못 만들었어요", err); }
   thumbBusy = false;
 }
+
+/* ================= ♟️ 체스 =================
+ * 메시지 { type:"chess", chess:{ w:백(만든 사람), b:흑, moves:["e2e4",...], st:"wait"|"play"|"end", res, by, at } }
+ * 말 규칙(캐슬링·앙파상·승진·체크메이트·스테일메이트)은 앱이 확인하고, 서버 규칙은 차례만 확인해요.
+ */
+const CH_START = "rnbqkbnrpppppppp" + ".".repeat(32) + "PPPPPPPPRNBQKBNR";
+const CH_GLYPH = { K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙", k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+const CH_NAME = { q: "퀸", r: "룩", b: "비숍", n: "나이트" };
+const chWhite = (p) => p !== "." && p === p.toUpperCase();
+const chColor = (p) => (p === "." ? "" : chWhite(p) ? "w" : "b");
+const chSq = (s) => (8 - Number(s[1])) * 8 + (s.charCodeAt(0) - 97); // "e2" → 52
+const chName = (i) => String.fromCharCode(97 + (i % 8)) + (8 - Math.floor(i / 8));
+function chNew() { return { b: CH_START.split(""), turn: "w", cs: { K: 1, Q: 1, k: 1, q: 1 }, ep: -1, half: 0 }; }
+function chAttacked(st, sq, by) {
+  const r = Math.floor(sq / 8), c = sq % 8, B = st.b;
+  const at = (rr, cc) => (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 ? B[rr * 8 + cc] : null);
+  const is = (p, t) => p && p !== "." && chColor(p) === by && p.toLowerCase() === t;
+  const pr = by === "w" ? r + 1 : r - 1; // 공격하는 폰이 있을 줄
+  if (is(at(pr, c - 1), "p") || is(at(pr, c + 1), "p")) return true;
+  for (const [dr, dc] of [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]]) if (is(at(r + dr, c + dc), "n")) return true;
+  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if ((dr || dc) && is(at(r + dr, c + dc), "k")) return true;
+  const ray = (dirs, kinds) => dirs.some(([dr, dc]) => {
+    for (let k = 1; k < 8; k++) {
+      const p = at(r + dr * k, c + dc * k);
+      if (p === null) return false;
+      if (p !== ".") return chColor(p) === by && kinds.includes(p.toLowerCase());
+    }
+    return false;
+  });
+  return ray([[1, 0], [-1, 0], [0, 1], [0, -1]], "rq") || ray([[1, 1], [1, -1], [-1, 1], [-1, -1]], "bq");
+}
+function chKing(st, col) { return st.b.indexOf(col === "w" ? "K" : "k"); }
+function chInCheck(st, col) { return chAttacked(st, chKing(st, col), col === "w" ? "b" : "w"); }
+function chPseudo(st) {
+  const out = [], B = st.b, me = st.turn, op = me === "w" ? "b" : "w";
+  const add = (f, t, promo) => out.push({ f, t, promo: promo || "" });
+  for (let i = 0; i < 64; i++) {
+    const p = B[i];
+    if (p === "." || chColor(p) !== me) continue;
+    const r = Math.floor(i / 8), c = i % 8, t = p.toLowerCase();
+    const go = (rr, cc) => (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 ? rr * 8 + cc : -1);
+    if (t === "p") {
+      const dir = me === "w" ? -1 : 1, startR = me === "w" ? 6 : 1, lastR = me === "w" ? 0 : 7;
+      const one = go(r + dir, c);
+      const push = (to) => { if (Math.floor(to / 8) === lastR) "qrbn".split("").forEach((q) => add(i, to, q)); else add(i, to); };
+      if (one >= 0 && B[one] === ".") {
+        push(one);
+        const two = go(r + 2 * dir, c);
+        if (r === startR && B[two] === ".") add(i, two);
+      }
+      for (const dc of [-1, 1]) {
+        const to = go(r + dir, c + dc);
+        if (to < 0) continue;
+        if ((B[to] !== "." && chColor(B[to]) === op) || to === st.ep) push(to);
+      }
+    } else if (t === "n" || t === "k") {
+      const steps = t === "n" ? [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+      for (const [dr, dc] of steps) { const to = go(r + dr, c + dc); if (to >= 0 && chColor(B[to]) !== me) add(i, to); }
+      if (t === "k" && !chAttacked(st, i, op)) {
+        // 캐슬링: 사이가 비어 있고, 지나가는 칸이 공격받지 않아야 함
+        const home = me === "w" ? 60 : 4;
+        if (i === home) {
+          const K = me === "w" ? "K" : "k", Q = me === "w" ? "Q" : "q", R = me === "w" ? "R" : "r";
+          if (st.cs[K] && B[home + 1] === "." && B[home + 2] === "." && B[home + 3] === R && !chAttacked(st, home + 1, op) && !chAttacked(st, home + 2, op)) add(i, home + 2);
+          if (st.cs[Q] && B[home - 1] === "." && B[home - 2] === "." && B[home - 3] === "." && B[home - 4] === R && !chAttacked(st, home - 1, op) && !chAttacked(st, home - 2, op)) add(i, home - 2);
+        }
+      }
+    } else {
+      const dirs = t === "r" ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : t === "b" ? [[1, 1], [1, -1], [-1, 1], [-1, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+      for (const [dr, dc] of dirs) for (let k = 1; k < 8; k++) {
+        const to = go(r + dr * k, c + dc * k);
+        if (to < 0) break;
+        if (B[to] === ".") { add(i, to); continue; }
+        if (chColor(B[to]) === op) add(i, to);
+        break;
+      }
+    }
+  }
+  return out;
+}
+function chApply(st, mv) {
+  const n = { b: st.b.slice(), turn: st.turn === "w" ? "b" : "w", cs: { ...st.cs }, ep: -1, half: st.half + 1 };
+  const B = n.b, p = B[mv.f], t = p.toLowerCase();
+  const cap = B[mv.t] !== "." || (t === "p" && mv.t === st.ep);
+  if (t === "p" && mv.t === st.ep) B[mv.t + (st.turn === "w" ? 8 : -8)] = "."; // 앙파상
+  B[mv.t] = mv.promo ? (st.turn === "w" ? mv.promo.toUpperCase() : mv.promo) : p;
+  B[mv.f] = ".";
+  if (t === "k" && Math.abs(mv.t - mv.f) === 2) { // 캐슬링: 룩도 옮김
+    if (mv.t > mv.f) { B[mv.t - 1] = B[mv.t + 1]; B[mv.t + 1] = "."; } else { B[mv.t + 1] = B[mv.t - 2]; B[mv.t - 2] = "."; }
+  }
+  if (t === "p" && Math.abs(mv.t - mv.f) === 16) n.ep = (mv.f + mv.t) / 2;
+  if (t === "p" || cap) n.half = 0;
+  if (t === "k") { if (st.turn === "w") { n.cs.K = 0; n.cs.Q = 0; } else { n.cs.k = 0; n.cs.q = 0; } }
+  const rk = { 63: "K", 56: "Q", 7: "k", 0: "q" };
+  if (rk[mv.f]) n.cs[rk[mv.f]] = 0;
+  if (rk[mv.t]) n.cs[rk[mv.t]] = 0;
+  return n;
+}
+function chLegal(st) { return chPseudo(st).filter((m) => !chInCheck(chApply(st, m), st.turn)); }
+const chUci = (m) => chName(m.f) + chName(m.t) + (m.promo || "");
+function chReplay(moves) {
+  let st = chNew();
+  let last = null;
+  for (const u of moves || []) {
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u)) break;
+    const m = chLegal(st).find((x) => chUci(x) === u);
+    if (!m) break; // 이상한 수가 섞이면 거기서 멈춤
+    st = chApply(st, m);
+    last = m;
+  }
+  return { st, last };
+}
+function chOutcome(st) {
+  const moves = chLegal(st);
+  if (!moves.length) return chInCheck(st, st.turn) ? "mate" : "stale";
+  if (st.half >= 100) return "draw50";
+  const rest = st.b.filter((p) => p !== "." && p.toLowerCase() !== "k");
+  if (!rest.length || (rest.length === 1 && "nbNB".includes(rest[0]))) return "material";
+  return "";
+}
+function chResultText(ch, st, meP) {
+  const nm = (p) => (p === meP ? "나" : nameOf(p));
+  if (ch.st === "wait") return "상대를 기다리는 중";
+  if (ch.res === "cancel") return "판을 닫았어요";
+  if (ch.res === "resign") { const win = ch.by === ch.w ? ch.b : ch.w; return `🏳️ ${nm(ch.by)} 기권 → 🏆 ${nm(win)} 승리`; }
+  if (ch.res === "mate") { const loser = st.turn === "w" ? ch.w : ch.b; const win = loser === ch.w ? ch.b : ch.w; return `♚ 체크메이트! 🏆 ${nm(win)} 승리`; }
+  if (ch.res === "stale") return "🤝 스테일메이트 (비김)";
+  if (ch.res === "draw50") return "🤝 50수 동안 잡은 말이 없어서 비김";
+  if (ch.res === "material") return "🤝 말이 모자라서 비김";
+  const turnP = st.turn === "w" ? ch.w : ch.b;
+  return (turnP === meP ? "🟢 내 차례" : `${nm(turnP)} 차례`) + (chInCheck(st, st.turn) ? " · 체크!" : "");
+}
+function chMiniBoard(st, last, flip) {
+  const g = el("div", "ch-mini");
+  for (let k = 0; k < 64; k++) {
+    const i = flip ? 63 - k : k;
+    const cell = el("div", "sq " + (((Math.floor(i / 8) + (i % 8)) % 2) ? "d" : "l") + (last && (last.f === i || last.t === i) ? " hl" : ""));
+    const p = st.b[i];
+    if (p !== ".") cell.append(el("span", "pc " + chColor(p), CH_GLYPH[p] + "\uFE0E"));
+    g.append(cell);
+  }
+  return g;
+}
+function chessBubble(m) {
+  const ch = m.chess || {};
+  const { st, last } = chReplay(ch.moves);
+  const box = el("div", "bubble chess");
+  box.append(el("div", "ch-title", `♟️ 체스 · ${(ch.moves || []).length}수`));
+  const flip = ch.b === myPhone;
+  box.append(chMiniBoard(st, last, flip));
+  const names = el("div", "ch-names", `♔ 백 ${ch.w === myPhone ? "나" : nameOf(ch.w)}  vs  ♚ 흑 ${ch.b ? (ch.b === myPhone ? "나" : nameOf(ch.b)) : "?"}`);
+  box.append(names, el("div", "ch-state", chResultText(ch, st, myPhone)));
+  const b = el("button", "btn sm", ch.st === "wait" && ch.w !== myPhone ? "🙋 흑으로 참가" : ch.st === "end" ? "판 보기" : (ch.w === myPhone || ch.b === myPhone) ? "♟️ 두러 가기" : "구경하기");
+  b.type = "button";
+  b.addEventListener("click", () => { if (ch.st === "wait" && ch.w !== myPhone) chessJoin(m); else chessOpen(m.id); });
+  box.append(b);
+  return box;
+}
+$("menu-chess").addEventListener("click", async () => {
+  const room = currentRoom;
+  if (!room) return;
+  if (banActive(myBan)) return toast("정지된 계정은 게임을 만들 수 없어요");
+  closeModal("room-menu");
+  const partner = isGroup(room) ? "" : room.members.find((p) => p !== myPhone) || room.id.split("_").find((p) => p !== myPhone) || "";
+  await sendItems([{ type: "chess", text: "♟️ 체스", chess: { w: myPhone, b: partner, moves: [], st: partner ? "play" : "wait", res: "", by: "", at: Date.now() } }], "♟️ 체스 한 판 할래?", null, room);
+  toast(partner ? "♟️ 내가 백(흰색)이에요. 먼저 두세요!" : "♟️ 단톡방에 판을 열었어요. 누군가 참가하면 시작해요");
+});
+// 판 열기 (실시간으로 상대 수가 들어옴)
+const chv = { id: "", roomId: "", m: null, sel: -1, unsub: null, sending: false };
+function chessOpen(id, roomId) {
+  const rid = roomId || (currentRoom && currentRoom.id);
+  if (!rid) return;
+  chv.id = id; chv.roomId = rid; chv.sel = -1; chv.m = null;
+  if (chv.unsub) chv.unsub();
+  chv.unsub = onSnapshot(doc(db, "rooms", rid, "messages", id), (snap) => {
+    if (!snap.exists()) return;
+    const prevLen = chv.m ? ((chv.m.chess || {}).moves || []).length : -1;
+    chv.m = { id: snap.id, ...snap.data() };
+    const len = ((chv.m.chess || {}).moves || []).length;
+    if (prevLen >= 0 && len > prevLen && !chv.sending) { buzz([60]); }
+    chRender();
+  }, () => toast("판을 불러오지 못했어요"));
+  openModal("chess-modal");
+}
+function chClose() {
+  if (chv.unsub) chv.unsub();
+  chv.unsub = null; chv.id = "";
+  if (call && call.game) setGameMode(false); // 판을 닫으면 영상은 크게
+}
+function chRender() {
+  const m = chv.m;
+  if (!m) return;
+  const ch = m.chess || {};
+  const { st, last } = chReplay(ch.moves);
+  const mine = ch.st === "play" && (st.turn === "w" ? ch.w : ch.b) === myPhone;
+  const flip = ch.b === myPhone;
+  const legal = mine ? chLegal(st) : [];
+  const targets = chv.sel >= 0 ? legal.filter((x) => x.f === chv.sel).map((x) => x.t) : [];
+  const board = $("chess-board");
+  const cells = [];
+  const kingSq = chInCheck(st, st.turn) ? chKing(st, st.turn) : -1;
+  for (let k = 0; k < 64; k++) {
+    const i = flip ? 63 - k : k;
+    const cls = ["sq", ((Math.floor(i / 8) + (i % 8)) % 2) ? "d" : "l"];
+    if (last && (last.f === i || last.t === i)) cls.push("hl");
+    if (i === chv.sel) cls.push("sel");
+    if (i === kingSq) cls.push("incheck");
+    const t = targets.includes(i);
+    if (t) cls.push(st.b[i] !== "." ? "cap" : "dot");
+    const cell = el("button", cls.join(" "));
+    cell.type = "button";
+    const p = st.b[i];
+    if (p !== ".") cell.append(el("span", "pc " + chColor(p), CH_GLYPH[p] + "\uFE0E"));
+    // 칸 이름 (가장자리)
+    if (k % 8 === 0) cell.append(el("i", "rk", String(8 - Math.floor(i / 8))));
+    if (k >= 56) cell.append(el("i", "fl", String.fromCharCode(97 + (i % 8))));
+    cell.addEventListener("click", () => chTap(i, st, legal));
+    cells.push(cell);
+  }
+  board.replaceChildren(...cells);
+  // 잡은 말
+  const count = (s) => { const c = {}; s.forEach((p) => { if (p !== ".") c[p] = (c[p] || 0) + 1; }); return c; };
+  const now = count(st.b), init = count(CH_START.split(""));
+  const lost = (white) => Object.keys(init).filter((p) => chWhite(p) === white).flatMap((p) => Array(Math.max(0, init[p] - (now[p] || 0))).fill(CH_GLYPH[p] + "\uFE0E")).join("");
+  const nm = (p) => (p === myPhone ? "나" : p ? nameOf(p) : "?");
+  const top = flip ? { p: ch.w, g: "♔ 백", lost: lost(false) } : { p: ch.b, g: "♚ 흑", lost: lost(true) };
+  const bot = flip ? { p: ch.b, g: "♚ 흑", lost: lost(true) } : { p: ch.w, g: "♔ 백", lost: lost(false) };
+  // lost(true) = 잃은 백 말(흑이 잡음), lost(false) = 잃은 흑 말(백이 잡음) → 잡은 사람 옆에 보여 줌
+  $("chess-top").textContent = `${top.g} ${nm(top.p)} ${top.g.includes("백") ? lost(false) : lost(true)}`;
+  $("chess-bot").textContent = `${bot.g} ${nm(bot.p)} ${bot.g.includes("백") ? lost(false) : lost(true)}`;
+  $("chess-state").textContent = chResultText(ch, st, myPhone);
+  $("chess-state").classList.toggle("mine", mine);
+  $("chess-resign").classList.toggle("hidden", !(ch.st === "play" && (ch.w === myPhone || ch.b === myPhone)));
+  // 게임챗 버튼: 1:1 판에서 내가 둘 사람이고, 지금 통화가 없을 때
+  const opp = ch.w === myPhone ? ch.b : ch.b === myPhone ? ch.w : "";
+  $("chess-gamechat").classList.toggle("hidden", !(opp && ch.st !== "end" && talkSupported() && (!call || call.game !== m.id)));
+  $("chess-gamechat").dataset.opp = opp;
+  $("chess-moves").textContent = (ch.moves || []).map((u, k) => (k % 2 === 0 ? `${k / 2 + 1}. ` : "") + u).join("  ") || "아직 둔 수가 없어요";
+}
+function chTap(i, st, legal) {
+  if (!legal.length) return;
+  const p = st.b[i];
+  if (chv.sel >= 0) {
+    const cand = legal.filter((x) => x.f === chv.sel && x.t === i);
+    if (cand.length) {
+      if (cand.length > 1) return chPromo(cand, st);
+      return chMove(cand[0], st);
+    }
+  }
+  chv.sel = p !== "." && chColor(p) === st.turn && legal.some((x) => x.f === i) ? i : -1;
+  chRender();
+}
+function chPromo(cand, st) {
+  const box = $("chess-promo");
+  box.replaceChildren(...["q", "r", "b", "n"].map((q) => {
+    const b = el("button", "", CH_GLYPH[st.turn === "w" ? q.toUpperCase() : q] + "\uFE0E");
+    b.type = "button";
+    b.title = CH_NAME[q];
+    b.addEventListener("click", () => { box.classList.add("hidden"); chMove(cand.find((x) => x.promo === q), st); });
+    return b;
+  }));
+  box.classList.remove("hidden");
+}
+async function chMove(mv, st) {
+  const m = chv.m;
+  if (!m || chv.sending) return;
+  const ch = m.chess;
+  const after = chApply(st, mv);
+  const res = chOutcome(after);
+  const next = { ...ch, moves: [...(ch.moves || []), chUci(mv)], st: res ? "end" : "play", res: res || "", by: res ? myPhone : "", at: Date.now() };
+  chv.sel = -1;
+  chv.sending = true;
+  chv.m = { ...m, chess: next };
+  chRender();
+  buzz([30]);
+  try {
+    await updateDoc(doc(db, "rooms", chv.roomId, "messages", m.id), { chess: next });
+    // 상대에게 알림 (앱이 꺼져 있어도)
+    const opp = after.turn === "w" ? ch.w : ch.b;
+    const room = allRooms.find((r) => r.id === chv.roomId) || currentRoom;
+    const skip = ((room && room.members) || []).filter((p) => p !== opp && p !== myPhone);
+    pushApi("/notify", { roomId: chv.roomId, skip, kind: res ? "chessEnd" : "chess", appUrl: location.origin + location.pathname }).catch(() => {});
+  } catch (err) {
+    console.warn(err);
+    chv.m = m;
+    chRender();
+    toast("두지 못했어요 (상대가 먼저 뒀거나 연결 문제)");
+  }
+  chv.sending = false;
+}
+async function chessJoin(m) {
+  const ch = m.chess || {};
+  if (!confirm("흑(검은색)으로 참가할까요?")) return;
+  try {
+    await updateDoc(doc(db, "rooms", currentRoom.id, "messages", m.id), { chess: { ...ch, b: myPhone, st: "play", at: Date.now() } });
+    chessOpen(m.id);
+  } catch (err) { console.warn(err); toast("참가하지 못했어요 (다른 사람이 먼저 참가했을 수도 있어요)"); }
+}
+$("chess-resign").addEventListener("click", async () => {
+  const m = chv.m;
+  if (!m || !confirm("정말 기권할까요? 지는 걸로 돼요.")) return;
+  try { await updateDoc(doc(db, "rooms", chv.roomId, "messages", m.id), { chess: { ...m.chess, st: "end", res: "resign", by: myPhone, at: Date.now() } }); }
+  catch (err) { console.warn(err); toast("기권하지 못했어요"); }
+});
+$("chess-modal").querySelector("[data-close]").addEventListener("click", chClose);
+
+/* ================= 🎬 동영상 보내기 (20초까지, 7일 보관) =================
+ * 영상 파일은 알림 서버(Cloudflare KV)에 올리고, 메시지에는 주소와 작은 미리보기 사진만 넣어요.
+ * 크면 폰에서 720p 로 줄여서 올려요 (최대 20초 걸림).
+ */
+const VIDEO_SEC = 20;
+const VIDEO_RAW_MAX = 15 * 1024 * 1024; // 이보다 작으면 그대로 올림
+let videoBusy = false;
+function videoProbe(url) {
+  return new Promise((res, rej) => {
+    const v = document.createElement("video");
+    v.preload = "metadata"; v.muted = true; v.playsInline = true;
+    v.onloadedmetadata = () => res(v);
+    v.onerror = () => rej(new Error("영상을 못 읽었어요"));
+    v.src = url;
+  });
+}
+async function videoPoster(v) {
+  try {
+    await new Promise((res) => { v.onseeked = res; v.currentTime = Math.min(0.5, (v.duration || 1) / 3); setTimeout(res, 1500); });
+    const w = 320, h = Math.round((320 * (v.videoHeight || 180)) / (v.videoWidth || 320));
+    const c = document.createElement("canvas");
+    c.width = w; c.height = Math.min(h, 568);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    for (const q of [0.6, 0.45, 0.3]) { const u = c.toDataURL("image/jpeg", q); if (u.length < 58000) return u; }
+  } catch (e) { /* 미리보기 없이 */ }
+  return "";
+}
+// 큰 영상을 줄이기: 캔버스에 그리면서 다시 녹화 (소리도 같이)
+async function videoShrink(url, maxSec, onPct) {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error("이 폰은 영상 줄이기를 못 해요");
+  const v = document.createElement("video");
+  v.src = url; v.playsInline = true; v.muted = false; v.crossOrigin = "anonymous";
+  await new Promise((r, j) => { v.onloadedmetadata = r; v.onerror = () => j(new Error("영상을 못 읽었어요")); });
+  const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+  const c = document.createElement("canvas");
+  c.width = Math.round((v.videoWidth * scale) / 2) * 2; c.height = Math.round((v.videoHeight * scale) / 2) * 2;
+  const g = c.getContext("2d");
+  const stream = c.captureStream(30);
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ac.createMediaElementSource(v);
+    const dest = ac.createMediaStreamDestination();
+    src.connect(dest);
+    dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+  } catch (e) { /* 소리 없이 */ }
+  const types = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
+  const mime = types.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+  const rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 2000000, audioBitsPerSecond: 96000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  const done = new Promise((r) => { rec.onstop = r; });
+  const end = Math.min(v.duration || maxSec, maxSec);
+  let raf = 0;
+  const draw = () => {
+    g.drawImage(v, 0, 0, c.width, c.height);
+    onPct(Math.min(99, Math.round((v.currentTime / end) * 100)));
+    if (v.currentTime >= end || v.ended) { v.pause(); if (rec.state !== "inactive") rec.stop(); return; }
+    raf = requestAnimationFrame(draw);
+  };
+  rec.start(500);
+  await v.play();
+  draw();
+  await done;
+  cancelAnimationFrame(raf);
+  stream.getTracks().forEach((t) => t.stop());
+  return new Blob(chunks, { type: (mime || "video/webm").split(";")[0] });
+}
+async function videoUpload(blob, onPct) {
+  const token = await auth.currentUser.getIdToken();
+  return new Promise((res, rej) => {
+    try {
+      const x = new XMLHttpRequest();
+      x.open("POST", PUSH_URL + "/vup");
+      x.setRequestHeader("Authorization", "Bearer " + token);
+      x.setRequestHeader("X-Video-Type", (blob.type || "video/mp4").split(";")[0]);
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onPct(Math.round((e.loaded / e.total) * 100)); };
+      x.onload = () => {
+        if (x.status >= 200 && x.status < 300) { try { res(JSON.parse(x.responseText)); } catch (e) { rej(new Error("서버 답이 이상해요")); } }
+        else rej(new Error(x.responseText || "올리지 못했어요 " + x.status));
+      };
+      x.onerror = () => rej(new Error("인터넷 연결을 확인해 주세요"));
+      x.send(blob);
+    } catch (e) { rej(e); }
+  });
+}
+function videoStatus(text) {
+  const s = $("video-status");
+  if (!text) { s.classList.add("hidden"); return; }
+  s.textContent = text;
+  s.classList.remove("hidden");
+}
+$("menu-video").addEventListener("click", () => {
+  if (!currentRoom) return;
+  if (banActive(myBan)) return toast("정지된 계정은 보낼 수 없어요");
+  closeModal("room-menu");
+  $("video-input").value = "";
+  $("video-input").click();
+});
+$("video-input").addEventListener("change", async () => {
+  const file = $("video-input").files && $("video-input").files[0];
+  const room = currentRoom;
+  if (!file || !room || videoBusy) return;
+  videoBusy = true;
+  const url = URL.createObjectURL(file);
+  try {
+    const v = await videoProbe(url);
+    const dur = v.duration || 0;
+    const poster = await videoPoster(v);
+    let blob = file;
+    const okType = /^video\/(mp4|quicktime|webm|x-m4v|3gpp)$/.test(file.type || "video/mp4");
+    if (dur > VIDEO_SEC + 0.5 || file.size > VIDEO_RAW_MAX || !okType) {
+      if (dur > VIDEO_SEC + 0.5 && !confirm(`동영상은 ${VIDEO_SEC}초까지 보낼 수 있어요.\n앞 ${VIDEO_SEC}초만 잘라서 보낼까요?`)) throw new Error("");
+      videoStatus("🎬 영상 줄이는 중... (화면을 그대로 두세요)");
+      blob = await videoShrink(url, VIDEO_SEC, (p) => videoStatus(`🎬 영상 줄이는 중 ${p}%`));
+    }
+    if (blob.size > 20 * 1024 * 1024) throw new Error("영상이 너무 커요 (20MB까지)");
+    videoStatus("⬆️ 올리는 중 0%");
+    const up = await videoUpload(blob, (p) => videoStatus(`⬆️ 올리는 중 ${p}%`));
+    const item = { type: "video", text: "🎬 동영상", video: up.url, poster, dur: Math.min(VIDEO_SEC, Math.round(dur * 10) / 10), w: v.videoWidth || 0, h: v.videoHeight || 0 };
+    const reply = takeReply();
+    if (reply) item.reply = reply;
+    await sendItems([item], "🎬 동영상", null, room);
+    videoStatus("");
+  } catch (err) {
+    videoStatus("");
+    if (err && err.message) toast("🎬 " + err.message);
+    console.warn(err);
+  } finally {
+    URL.revokeObjectURL(url);
+    videoBusy = false;
+  }
+});
+function videoBubble(m) {
+  const box = el("div", "bubble video-b");
+  const v = document.createElement("video");
+  v.controls = true; v.playsInline = true; v.preload = "none";
+  v.setAttribute("playsinline", "");
+  if (m.poster && /^data:image\/jpeg;base64,/.test(m.poster)) v.poster = m.poster;
+  if (/^https:\/\/onchat\.joshlee151001\.workers\.dev\/v\/[A-Za-z0-9_-]{20,40}$/.test(m.video || "")) v.src = m.video;
+  if (m.w && m.h) v.style.aspectRatio = `${m.w} / ${m.h}`;
+  v.addEventListener("error", () => { box.replaceChildren(el("div", "video-gone", "🎬 보관 기간(7일)이 지난 동영상이에요")); });
+  box.append(v, el("div", "video-dur", `🎬 ${fmtDur(Math.round(m.dur || 0))}`));
+  return box;
+}
+
+/* ================= 📍 위치 보내기 ================= */
+$("menu-loc").addEventListener("click", () => {
+  const room = currentRoom;
+  if (!room) return;
+  closeModal("room-menu");
+  if (!navigator.geolocation) return toast("이 기기는 위치를 알 수 없어요");
+  if (!confirm("지금 내 위치를 이 채팅방에 보낼까요?")) return;
+  toast("📍 위치 찾는 중...");
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const lat = Math.round(pos.coords.latitude * 1e6) / 1e6, lng = Math.round(pos.coords.longitude * 1e6) / 1e6;
+    const item = { type: "loc", text: "📍 위치", loc: { lat, lng, acc: Math.round(pos.coords.accuracy || 0) } };
+    await sendItems([item], "📍 위치", null, room);
+  }, (err) => {
+    toast(err && err.code === 1 ? "📍 위치 권한을 허락해 주세요 (설정 → 개인정보 → 위치)" : "📍 위치를 찾지 못했어요. 잠시 뒤 다시 해 보세요");
+  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+});
+// 지도: 오픈스트리트맵 그림 한 장(256칸) 위에 빨간 핀
+function locTile(lat, lng, z) {
+  const n = 2 ** z;
+  const x = ((lng + 180) / 360) * n;
+  const r = (lat * Math.PI) / 180;
+  const y = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n;
+  return { tx: Math.floor(x), ty: Math.floor(y), px: (x % 1) * 256, py: (y % 1) * 256 };
+}
+function locBubble(m) {
+  const { lat, lng, acc } = m.loc || {};
+  const box = el("div", "bubble loc-b");
+  if (typeof lat !== "number" || typeof lng !== "number") { box.textContent = "📍 위치"; return box; }
+  const z = 16;
+  const t = locTile(lat, lng, z);
+  const map = el("div", "loc-map");
+  // 핀이 가운데 오도록 3×3 타일을 깔고 옮김
+  const inner = el("div", "loc-inner");
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const img = el("img");
+    img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "strict-origin-when-cross-origin";
+    img.src = `https://tile.openstreetmap.org/${z}/${t.tx + dx}/${t.ty + dy}.png`;
+    img.style.left = (dx + 1) * 256 + "px"; img.style.top = (dy + 1) * 256 + "px";
+    inner.append(img);
+  }
+  inner.style.transform = `translate(${-(256 + t.px) + 120}px, ${-(256 + t.py) + 75}px)`;
+  map.append(inner, el("div", "loc-pin", "📍"), el("div", "loc-copy", "© OpenStreetMap"));
+  const links = el("div", "loc-links");
+  const a1 = el("a", "", "카카오맵"); a1.href = `https://map.kakao.com/link/map/${encodeURIComponent((m.sender === myPhone ? "내" : nameOf(m.sender) + "님") + " 위치")},${lat},${lng}`;
+  const a2 = el("a", "", "구글 지도"); a2.href = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+  [a1, a2].forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
+  links.append(a1, a2);
+  box.append(map, el("div", "loc-sub", `📍 ${m.sender === myPhone ? "내" : nameOf(m.sender) + "님"} 위치${acc ? ` (오차 약 ${acc < 1000 ? acc + "m" : Math.round(acc / 100) / 10 + "km"})` : ""}`), links);
+  return box;
+}
+
+/* ================= 📝 나와의 채팅 =================
+ * 1:1 방 번호를 "내번호_내번호" 로 만들면 상대가 나 자신인 방이 돼요 (규칙 그대로 통과).
+ * 알림·읽음 숫자는 받을 사람이 없어서 저절로 안 생겨요.
+ */
+function openSelfChat() {
+  if (!myPhone) return;
+  openDm({ ...(me || {}), phone: myPhone });
+}
+$("self-chat-btn").addEventListener("click", openSelfChat);
+
+/* ================= 🪟 컴퓨터: 채팅방 여러 개 같이 보기 (최대 3개) =================
+ * 설정 → "채팅방 여러 개 같이 보기" 를 켠 컴퓨터 화면에서만.
+ * 첫 번째 방은 원래 채팅 화면, 두 번째·세 번째는 오른쪽에 칸(iframe)으로 띄워요. 칸마다 ✕ 로 닫기.
+ */
+const PANE_MAX = 2; // 원래 화면 1 + 옆 칸 2 = 3개
+var panes = []; // [{ id, wrap, frame }]  (var: 화면 크기 설정이 먼저 불러도 괜찮게)
+function multiOn() {
+  if (PANE || currentLayout() !== "desktop") return false;
+  try { return localStorage.getItem("onchat-multi") === "1"; } catch (e) { return false; }
+}
+function renderMultiRow() {
+  const on = multiOn();
+  $("multi-value").textContent = (on ? "켜짐" : "꺼짐") + " ›";
+  document.body.classList.toggle("multi-on", on);
+}
+function layoutPanes() {
+  const n = panes.length;
+  document.body.style.setProperty("--panes", String(n));
+  document.body.classList.toggle("has-panes", n > 0);
+  $("pane-box").replaceChildren(...panes.map((p) => p.wrap));
+}
+function openRoomSmart(id) {
+  if (!multiOn()) return openRoom(id);
+  if (currentRoom && currentRoom.id === id) return;
+  const open = panes.find((p) => p.id === id);
+  if (open) { open.wrap.classList.remove("flash"); void open.wrap.offsetWidth; open.wrap.classList.add("flash"); return; }
+  if (!currentRoom) return openRoom(id); // 첫 칸이 비어 있으면 원래 화면에
+  if (panes.length >= PANE_MAX) {
+    const old = panes.shift();
+    toast("채팅방은 3개까지 같이 볼 수 있어서, 가장 먼저 연 옆 칸을 바꿨어요");
+    old.wrap.remove();
+  }
+  const wrap = el("div", "pane");
+  const frame = document.createElement("iframe");
+  frame.src = `${location.pathname}?room=${encodeURIComponent(id)}&pane=1`;
+  frame.title = "채팅방";
+  frame.setAttribute("allow", "camera; microphone; geolocation; clipboard-write; autoplay");
+  wrap.append(frame);
+  panes.push({ id, wrap, frame });
+  layoutPanes();
+  // 방 목록의 안 읽음 숫자는 그 칸이 읽음 처리해요
+}
+function closePane(id) {
+  const i = panes.findIndex((p) => p.id === id);
+  if (i < 0) return;
+  panes[i].wrap.remove();
+  panes.splice(i, 1);
+  layoutPanes();
+}
+function closeAllPanes() { if (!panes || !panes.length) return; panes.forEach((p) => p.wrap.remove()); panes = []; layoutPanes(); }
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || !e.data || e.data.type !== "oc-pane-close") return;
+  // 보낸 칸 찾기 (방 번호보다 창으로 찾는 게 확실)
+  const p = panes.find((x) => x.frame.contentWindow === e.source) || panes.find((x) => x.id === e.data.id);
+  if (p) closePane(p.id);
+});
+$("multi-row").addEventListener("click", () => {
+  const next = !multiOn();
+  try { localStorage.setItem("onchat-multi", next ? "1" : "0"); } catch (e) { /* 괜찮음 */ }
+  if (!next) closeAllPanes();
+  renderMultiRow();
+  toast(next ? "🪟 켰어요! 채팅방을 열어 둔 채로 목록에서 다른 방을 누르면 옆에 같이 떠요 (최대 3개)" : "🪟 껐어요");
+});
+renderMultiRow();
+
+/* ================= ♟️ 게임챗 = 체스 + 비디오챗 =================
+ * 체스 판을 보면서 상대 얼굴을 작은 창으로 보고 말해요.
+ * 통화 문서에 game(체스 메시지 번호)을 넣어서, 받는 쪽도 받자마자 같은 판이 열려요.
+ */
+function setGameMode(on) {
+  const cs = $("call-screen");
+  cs.classList.toggle("game-mode", !!on);
+  document.body.classList.toggle("gamechat", !!on); // 영상 띠 + 체스 판을 한 화면으로
+  $("call-game").classList.toggle("on", !!on);
+  if (chv.m && !$("chess-modal").classList.contains("hidden")) chRender(); // 게임챗 버튼 보이기/숨기기
+}
+// 받는 쪽: 그 방 체스 판 열기
+function openGameBoard(c) {
+  if (!c || !c.game || !c.roomId) return;
+  if (PANE) return;
+  chessOpen(c.game, c.roomId);
+  setGameMode(true);
+}
+// 1:1 에서 게임챗 시작: 아직 안 끝난 판이 있으면 그 판, 없으면 새 판
+async function startGameChat(partner) {
+  if (!talkSupported()) return toast("이 브라우저는 게임챗(영상 통화)을 지원하지 않아요");
+  if (call) return toast("이미 통화 중이에요");
+  if (!partner || partner === myPhone) return;
+  if (blocked.has(partner)) return toast("차단한 사람과는 게임챗을 할 수 없어요");
+  const roomId = [myPhone, partner].sort().join("_");
+  if (!currentRoom || currentRoom.id !== roomId) await openDm(await getUser(partner));
+  // 방 정보와 대화가 다 불러와질 때까지 잠깐 기다림 (최대 6초)
+  for (let k = 0; k < 40 && !(currentRoom && currentRoom.id === roomId && currentRoom.loaded && !roomFirstLoad); k++) await new Promise((r) => setTimeout(r, 150));
+  const room = currentRoom;
+  if (!room || room.id !== roomId || !room.loaded) return toast("채팅방을 열지 못했어요");
+  let game = [...roomMessages].reverse().find((m) => m.type === "chess" && m.chess && m.chess.st === "play" && [m.chess.w, m.chess.b].includes(myPhone) && [m.chess.w, m.chess.b].includes(partner));
+  let id = game && game.id;
+  if (!id) {
+    const before = new Set(roomMessages.map((m) => m.id));
+    await sendItems([{ type: "chess", text: "♟️ 체스", chess: { w: myPhone, b: partner, moves: [], st: "play", res: "", by: "", at: Date.now() } }], "♟️ 게임챗 한 판!", null, room);
+    // 방금 보낸 체스 메시지 번호 찾기
+    for (let k = 0; k < 20 && !id; k++) {
+      const m = roomMessages.find((x) => !before.has(x.id) && x.type === "chess" && x.sender === myPhone);
+      if (m) id = m.id; else await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  if (!id) return toast("체스 판을 만들지 못했어요");
+  chessOpen(id, roomId);
+  await startCall(partner, true, id);
+}
+$("chess-gamechat").addEventListener("click", () => {
+  const opp = $("chess-gamechat").dataset.opp;
+  if (!opp || call) return;
+  startCall(opp, true, chv.id);
+});
+$("call-game").addEventListener("click", () => {
+  if (!call || !call.game) return;
+  const on = !$("call-screen").classList.contains("game-mode");
+  if (on && chv.id !== call.game) chessOpen(call.game, call.roomId);
+  setGameMode(on);
+});
+$("game-chat-btn").addEventListener("click", () => {
+  if (!currentRoom || isGroup(currentRoom) || isSelfRoom(currentRoom)) return;
+  startGameChat(dmPartner(currentRoom));
+});
+$("chess-exit").addEventListener("click", () => { closeModal("chess-modal"); chClose(); });
+// 프로필 버튼이 많으면 두 줄로 (개수의 절반씩)
+(() => {
+  const box = $("pf-actions");
+  const fit = () => {
+    const n = box.children.length;
+    box.style.setProperty("--cols", String(n > 4 ? Math.ceil(n / 2) : Math.max(1, n)));
+    box.classList.toggle("two-rows", n > 4);
+  };
+  new MutationObserver(fit).observe(box, { childList: true });
+  fit();
+})();

@@ -11,7 +11,16 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261217e">
+  <link rel="stylesheet" href="css/style.css?b=20261221e">
+  <!-- 빨리 열리게: 필요한 프로그램 파일을 한꺼번에 미리 받기 -->
+  <link rel="modulepreload" href="js/app.js?b=20261221e">
+  <link rel="modulepreload" href="js/emoticons.js?b=20261221e">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-database.js">
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 </head>
 <body>
   <div id="lock-screen" class="hidden">
@@ -133,6 +142,7 @@
       <div id="tab-chats" class="tab-page hidden">
         <header class="topbar">
           <h2>채팅</h2>
+          <button id="self-chat-btn" class="icon-btn" title="나와의 채팅" aria-label="나와의 채팅">📝</button>
           <button id="open-new-chat" class="icon-btn" title="새 채팅" aria-label="새 채팅">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12c0 4.4-4 8-9 8-1.4 0-2.7-.3-3.9-.8L3 20l1.1-3.9C3.4 14.9 3 13.5 3 12c0-4.4 4-8 9-8s9 3.6 9 8z"/><path d="M12 9v6M9 12h6"/></svg>
           </button>
@@ -205,6 +215,9 @@
         <button id="layout-row" class="setting-row">
           🖥️ 화면 크기<small class="setting-sub" id="layout-sub">이 기기에서만 바뀌어요</small> <span id="layout-value" class="setting-value">핸드폰 ›</span>
         </button>
+          <button id="multi-row" class="setting-row hidden">
+            <span>🪟 채팅방 여러 개 같이 보기<small class="setting-sub">컴퓨터 화면에서 최대 3개 · 칸마다 ✕ 로 닫기</small></span> <span id="multi-value" class="setting-value">꺼짐 ›</span>
+          </button>
         <button id="theme-row" class="setting-row">
           화면 모드<small class="setting-sub" id="theme-sub">아이폰 설정 따라가기</small> <span id="theme-value" class="setting-value">자동 ›</span>
         </button>
@@ -304,15 +317,20 @@
       </nav>
     </section>
 
+    <!-- 컴퓨터: 옆에 같이 띄운 채팅방 칸들 -->
+    <div id="pane-box" class="pane-box"></div>
+
     <!-- ========== 채팅방 ========== -->
     <section id="chat-screen" class="hidden">
       <header class="chat-head">
-        <button id="chat-back" class="icon-btn" aria-label="뒤로">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        <button id="chat-back" class="icon-btn" aria-label="뒤로 / 닫기">
+          <svg class="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          <svg class="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
         <div class="chat-titles"><h3 id="chat-title"></h3><div id="chat-sub" class="chat-sub"></div></div>
         <button id="call-btn" class="icon-btn hidden" aria-label="톡챗 (보이스톡)" title="톡챗"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 0 0 6 6L15 14l5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg></button>
         <button id="video-btn" class="icon-btn hidden" aria-label="비디오챗" title="비디오챗"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="M16 10.5l5-3v9l-5-3z"/></svg></button>
+        <button id="game-chat-btn" class="icon-btn hidden game-ic" aria-label="게임챗 (체스 + 비디오챗)" title="게임챗 · 체스 두면서 비디오챗">♟️</button>
         <button id="chat-search-btn" class="icon-btn" aria-label="대화 내용 검색"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
         <button id="chat-menu-btn" class="icon-btn" aria-label="채팅방 메뉴">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
@@ -356,6 +374,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
         </button>
         <input id="photo-input" type="file" accept="image/*" multiple hidden>
+        <input id="video-input" type="file" accept="video/*" hidden>
         <button id="emo-btn" class="attach-btn" type="button" aria-label="이모티콘">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5q3.5 3 7 0"/><circle cx="9" cy="10" r="0.8" fill="currentColor"/><circle cx="15" cy="10" r="0.8" fill="currentColor"/></svg>
         </button>
@@ -743,6 +762,26 @@
       </div>
     </div>
 
+    <div id="chess-modal" class="overlay hidden">
+      <div class="sheet chess-sheet">
+        <div class="sheet-head">
+          <h3>♟️ 체스</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="chess-top" class="chess-player"></div>
+        <div class="chess-wrap"><div id="chess-board" class="chess-board"></div><div id="chess-promo" class="chess-promo hidden"></div></div>
+        <div id="chess-bot" class="chess-player"></div>
+        <div id="chess-state" class="chess-state"></div>
+        <div id="chess-moves" class="chess-moves"></div>
+        <div class="chess-foot">
+          <button id="chess-gamechat" class="btn sm hidden" type="button">♟️📹 게임챗 (체스 하면서 비디오챗)</button>
+          <button id="chess-resign" class="btn ghost sm" type="button">🏳️ 기권하기</button>
+          <button id="chess-exit" class="btn ghost sm" type="button">⤢ 판 닫고 영상 크게</button>
+        </div>
+      </div>
+    </div>
+    <div id="video-status" class="video-status hidden"></div>
+
     <div id="coin-give-modal" class="overlay hidden">
       <div class="sheet scroll">
         <div class="sheet-head">
@@ -1033,6 +1072,7 @@
         <button id="call-flip" class="call-btn hidden" type="button"><span class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h10a5 5 0 0 1 0 10H8"/><path d="M7 5L4 8l3 3"/><path d="M17 21l3-3-3-3" opacity="0"/></svg></span><span>전환</span></button>
         <button id="call-mute" class="call-btn" type="button"><span class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><span>음소거</span></button>
         <button id="call-speaker" class="call-btn" type="button"><span class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></span><span>스피커</span></button>
+        <button id="call-game" class="call-btn hidden" type="button" title="체스 판 / 크게 보기"><span class="circle game-c">♟️</span><span class="lbl">게임</span></button>
         <button id="call-hang" class="call-btn red" type="button"><span class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 0 0 6 6L15 14l5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg></span><span>끊기</span></button>
         <button id="call-decline" class="call-btn red" type="button"><span class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 0 0 6 6L15 14l5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg></span><span>거절</span></button>
         <button id="call-accept" class="call-btn green" type="button"><span class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 0 0 6 6L15 14l5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg></span><span>받기</span></button>
@@ -1100,6 +1140,9 @@
         <div class="menu-list">
           <button id="menu-poll">📊 투표 만들기</button>
           <button id="menu-rps">✊ 가위바위보 하기</button>
+          <button id="menu-chess">♟️ 체스 두기</button>
+          <button id="menu-video">🎬 동영상 보내기 (20초)</button>
+          <button id="menu-loc">📍 내 위치 보내기</button>
           <button id="menu-bg">🎨 채팅방 배경</button>
           <button id="menu-album">🖼️ 사진 모아보기</button>
           <button id="menu-schedule">⏰ 예약 메시지</button>
@@ -1225,6 +1268,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261217e"></script>
+  <script type="module" src="js/app.js?b=20261221e"></script>
 </body>
 </html>
