@@ -1641,16 +1641,16 @@ mark.hl { background: #FFE066; color: #222; border-radius: 3px; padding: 0 1px; 
 
 /* ===== 🪟 컴퓨터: 채팅방 여러 개 같이 보기 ===== */
 #chat-back .i-x { display: none; }
-.pane-mode #chat-back .i-back, body.multi-on.layout-desktop #chat-back .i-back { display: none; }
-.pane-mode #chat-back .i-x, body.multi-on.layout-desktop #chat-back .i-x { display: block; }
+.pane-mode #chat-back .i-back, body.multi-on:is(.layout-desktop, .layout-tablet) #chat-back .i-back { display: none; }
+.pane-mode #chat-back .i-x, body.multi-on:is(.layout-desktop, .layout-tablet) #chat-back .i-x { display: block; }
 .pane-box { display: none; }
-body.layout-desktop.has-panes #app:has(#main-screen:not(.hidden)) { max-width: min(100vw, calc(380px + 460px * (1 + var(--panes)))); }
-body.layout-desktop.has-panes .pane-box {
+body.has-panes #app:has(#main-screen:not(.hidden)) { max-width: min(100vw, calc(380px + 460px * (1 + var(--panes)))); }
+body.has-panes .pane-box {
   display: flex; position: absolute; top: 0; bottom: 0; right: 0; z-index: 6;
   width: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes)));
 }
-body.layout-desktop.has-panes #chat-screen { right: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes))); }
-body.layout-desktop.has-panes #app:has(#main-screen:not(.hidden))::after { right: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes))); }
+body.has-panes #chat-screen { right: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes))); }
+body.has-panes #app:has(#main-screen:not(.hidden))::after { right: calc((100% - var(--side)) * var(--panes) / (1 + var(--panes))); }
 .pane { flex: 1; min-width: 0; border-left: 1px solid var(--border); position: relative; background: var(--chat-bg); }
 .pane iframe { width: 100%; height: 100%; border: 0; display: block; }
 .pane.flash { animation: paneFlash .7s; }
@@ -1702,3 +1702,15 @@ body.gamechat #chess-exit { display: block; }
 /* ===== 프로필 버튼 두 줄 ===== */
 .pv-actions.two-rows { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 8px; }
 .pv-actions.two-rows .btn { max-width: none; padding: 11px 4px; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== 컴퓨터: 말풍선에 마우스를 올리면 ↩ 답장 · ☺ 감정 표현 ===== */
+.hover-acts { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .hover-acts { display: flex; gap: 4px; position: absolute; top: 50%; transform: translateY(-50%); z-index: 3; }
+  .msg.mine .hover-acts { left: 8px; }
+  .msg:not(.mine) .hover-acts { right: 8px; }
+  .hover-acts button { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border); background: var(--sheet); color: var(--text); font-size: 15px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.12); padding: 0; }
+  .hover-acts button:hover { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .hover-acts button.hidden { display: none; }
+  .msg .bubble { cursor: default; }
+}

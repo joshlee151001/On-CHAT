@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261222b";
+import { EMOTICONS } from "./emoticons.js?b=20261222c";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -3777,8 +3777,9 @@ function applyLayout() {
   const label = (LAYOUTS.find(([k]) => k === v) || LAYOUTS[0])[1];
   $("layout-value").textContent = label + " ›";
   $("layout-sub").textContent = v === "phone" ? "이 기기에서만 바뀌어요" : "왼쪽 목록 + 오른쪽 채팅방 (이 기기에서만)";
-  $("multi-row").classList.toggle("hidden", v !== "desktop");
-  if (v !== "desktop" && typeof closeAllPanes === "function") closeAllPanes();
+  // 넓은 화면이면 늘 보여 줌 (켜면 컴퓨터 화면으로 바꿔 줌)
+  $("multi-row").classList.toggle("hidden", !(v !== "phone" || window.innerWidth >= 820));
+  if (v === "phone" && typeof closeAllPanes === "function") closeAllPanes();
   if (typeof renderMultiRow === "function") renderMultiRow();
 }
 $("layout-row").addEventListener("click", () => {
@@ -7872,6 +7873,82 @@ function attachMessageMenu(node, m) {
   node.addEventListener("touchmove", cancel);
   node.addEventListener("touchcancel", cancel);
   attachSwipeReply(node, m);
+  attachMouse(node, m);
+}
+
+// 컴퓨터(마우스): ① 0.5초 꾹 누르기 = 메뉴(감정 표현·답장·복사…) ② 오른쪽으로 끌기 = 답장 ③ 마우스를 올리면 ↩ / ☺ 버튼
+function attachMouse(node, m) {
+  let timer = null, sx = 0, sy = 0, mode = null, row = null, icon = null, hit = false, dx = 0;
+  const move = (e) => {
+    const x = e.clientX - sx, y = e.clientY - sy;
+    if (!mode) {
+      if (Math.abs(x) < 6 && Math.abs(y) < 6) return;
+      clearTimeout(timer);
+      mode = x > 0 && Math.abs(x) > Math.abs(y) * 1.4 && !m.deleted && !$("chat-text").disabled ? "swipe" : "none";
+      if (mode === "swipe") {
+        row = node.closest(".msg");
+        if (!row) { mode = "none"; return; }
+        icon = el("div", "swipe-reply-icon", "↩");
+        row.style.position = "relative";
+        row.appendChild(icon);
+        try { window.getSelection().removeAllRanges(); } catch (er) { /* 괜찮음 */ }
+      }
+    }
+    if (mode !== "swipe") return;
+    e.preventDefault();
+    dx = Math.max(0, Math.min(90, x));
+    const pull = dx < 60 ? dx : 60 + (dx - 60) * 0.3;
+    row.style.transform = `translateX(${pull}px)`;
+    icon.style.opacity = Math.min(1, dx / 60);
+    icon.style.transform = `translateY(-50%) scale(${0.6 + Math.min(1, dx / 60) * 0.5})`;
+    if (dx >= 60 && !hit) { hit = true; icon.classList.add("hit"); }
+    if (dx < 60 && hit) { hit = false; icon.classList.remove("hit"); }
+  };
+  const up = () => {
+    clearTimeout(timer);
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    if (mode === "swipe" && row) {
+      row.style.transition = "transform 0.2s ease-out";
+      row.style.transform = "";
+      const r = row, ic = icon;
+      setTimeout(() => { r.style.transition = ""; if (ic) ic.remove(); }, 220);
+      if (hit) { longPressed = true; setTimeout(() => { longPressed = false; }, 300); setReply(m); }
+    }
+    mode = null; row = null; icon = null; hit = false;
+  };
+  node.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    if (e.target.closest("button, a, video, audio, input, textarea")) return;
+    sx = e.clientX; sy = e.clientY; mode = null; hit = false; longPressed = false;
+    timer = setTimeout(() => {
+      if (mode) return;
+      longPressed = true;
+      setTimeout(() => { longPressed = false; }, 400);
+      openMessageMenu(m);
+    }, 500);
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+  // 마우스를 올리면 작은 버튼 (컴퓨터에서만 보임)
+  if (m.deleted || m.type === "system") return;
+  const row0 = () => node.closest(".msg");
+  node.addEventListener("mouseenter", () => {
+    const r = row0();
+    if (!r || r.querySelector(".hover-acts")) return;
+    const bar = el("div", "hover-acts");
+    const rb = el("button", "", "↩");
+    rb.type = "button"; rb.title = "답장";
+    rb.addEventListener("click", (e) => { e.stopPropagation(); setReply(m); });
+    const eb = el("button", "", "☺");
+    eb.type = "button"; eb.title = "감정 표현 · 메뉴";
+    eb.addEventListener("click", (e) => { e.stopPropagation(); openMessageMenu(m); });
+    if ($("chat-text").disabled) rb.classList.add("hidden");
+    bar.append(rb, eb);
+    r.style.position = "relative";
+    r.appendChild(bar);
+    r.addEventListener("mouseleave", () => bar.remove(), { once: true });
+  });
 }
 
 // 말풍선을 오른쪽으로 밀면 답장 (카톡처럼)
@@ -11170,7 +11247,7 @@ $("self-chat-btn").addEventListener("click", openSelfChat);
 const PANE_MAX = 2; // 원래 화면 1 + 옆 칸 2 = 3개
 var panes = []; // [{ id, wrap, frame }]  (var: 화면 크기 설정이 먼저 불러도 괜찮게)
 function multiOn() {
-  if (PANE || currentLayout() !== "desktop") return false;
+  if (PANE || currentLayout() === "phone") return false; // 아이패드·컴퓨터 화면에서
   try { return localStorage.getItem("onchat-multi") === "1"; } catch (e) { return false; }
 }
 function renderMultiRow() {
@@ -11221,6 +11298,12 @@ window.addEventListener("message", (e) => {
 });
 $("multi-row").addEventListener("click", () => {
   const next = !multiOn();
+  // 핸드폰 화면이면 목록과 채팅방이 겹쳐서 옆 칸을 못 띄움 → 컴퓨터 화면으로 같이 바꿈
+  if (next && currentLayout() === "phone") {
+    try { localStorage.setItem("onchat-layout", "desktop"); } catch (e) { /* 괜찮음 */ }
+    try { localStorage.setItem("onchat-multi", "1"); } catch (e) { /* 괜찮음 */ }
+    applyLayout();
+  }
   try { localStorage.setItem("onchat-multi", next ? "1" : "0"); } catch (e) { /* 괜찮음 */ }
   if (!next) closeAllPanes();
   renderMultiRow();
