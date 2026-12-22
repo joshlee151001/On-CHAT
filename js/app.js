@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261221e";
+import { EMOTICONS } from "./emoticons.js?b=20261222b";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -17,9 +17,6 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
 import {
   getFirestore,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   doc,
   getDoc,
   setDoc,
@@ -88,15 +85,9 @@ const PUSH_URL = "https://onchat.joshlee151001.workers.dev".replace(/\/$/, "");
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-// 빨리 열리게: 지난번에 받은 채팅 목록·대화를 폰에 저장해 두고, 켜자마자 먼저 보여 줌 (그다음 서버 것으로 바뀜)
-// (옆 칸 창이 여러 개여도 같이 쓰게 multiple tab. 저장소를 못 쓰는 브라우저면 예전처럼)
-let db;
-try {
-  db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
-} catch (e) {
-  console.warn("폰 저장소를 못 써서 예전 방식으로", e);
-  db = getFirestore(app);
-}
+// ⚠️ 폰 저장소(persistentLocalCache)는 쓰지 않아요: 2026-12-22 에 넣어 봤더니 어떤 폰(특히 아이폰)에서
+// 저장소가 멈춰서 채팅방이 안 열리고(문자 안 옴·입력 안 됨) 컴퓨터 옆 칸도 안 떴음 → 예전처럼 메모리만
+const db = getFirestore(app);
 const rtdb = getDatabase(app); // 접속 중 / 입력 중 표시용
 
 /* ================= 공통 도우미 ================= */
@@ -366,7 +357,7 @@ async function faceCheck(info) {
   return !!cred;
 }
 function showLock() {
-  if (!lockInfo()) return;
+  if (!lockInfo() || PANE) return; // 옆 칸은 바깥 창이 이미 잠금을 풀었으니 안 잠금
   $("lock-screen").classList.remove("hidden");
   $("lock-pw-form").classList.add("hidden");
   $("lock-pw-btn").classList.remove("hidden");
@@ -460,7 +451,7 @@ document.addEventListener("visibilitychange", () => {
   else if (lockHiddenAt && Date.now() - lockHiddenAt >= (info.delay || 0) && !call) showLock();
 });
 updateLockRows();
-if (lockInfo()) { showLock(); setTimeout(tryFaceUnlock, 400); }
+if (lockInfo() && !PANE) { showLock(); setTimeout(tryFaceUnlock, 400); }
 // 테스트·문제 확인용
 window.__onchat = { get failedSends() { return failedSends; }, loadOutbox: () => loadOutbox(), flushOutbox: () => flushOutbox(), keepAwake: (on) => keepAwake(on), showLock: () => showLock() };
 
@@ -5076,7 +5067,7 @@ function enterMain(phone) {
       if (currentRoom) applyRoomBg();   // 상대가 배경을 바꿨을 때
       checkNewMessages(snap.metadata.fromCache);
       hideSplash();
-      if (!cleanupScheduled) {
+      if (!cleanupScheduled && !PANE) {
         cleanupScheduled = true;
         setTimeout(() => cleanupOldPhotos(mySession).catch((e) => console.warn("사진 정리 실패", e)), 15000);
       }
@@ -7062,6 +7053,15 @@ function openRoom(id) {
 
   listenTyping(id);
   stopRoomListeners = [stopRoom, () => stopMsgListener && stopMsgListener(), () => typingStop && typingStop()];
+  // 혹시 연결이 멈춰서 8초가 지나도 방이 안 열리면: 연결을 껐다 켜서 다시 시도 (한 번)
+  setTimeout(async () => {
+    if (!currentRoom || currentRoom.id !== id || mySession !== session || currentRoom.loaded) return;
+    toast("연결이 느려서 다시 이어 볼게요...");
+    try { await disableNetwork(db); await enableNetwork(db); } catch (e) { /* 괜찮음 */ }
+    setTimeout(() => {
+      if (currentRoom && currentRoom.id === id && mySession === session && !currentRoom.loaded) toast("채팅방을 못 불러왔어요. 인터넷을 확인하고 온챗을 다시 켜 주세요");
+    }, 8000);
+  }, 8000);
   setTimeout(() => $("chat-text").focus(), 50);
 }
 
@@ -9456,16 +9456,27 @@ document.addEventListener("visibilitychange", () => {
       if (pushOn() && PUSH_URL) disableNetwork(db).catch(() => {});
     }, 30000);
   } else {
-    if (rtdbOff) {
-      rtdbOff = false;
-      try { goOnline(rtdb); } catch (e) { /* 괜찮음 */ }
-    }
-    if (sleeping) {
-      sleeping = false;
-      enableNetwork(db).catch(() => {});
-    }
+    wakeUp();
   }
 });
+// 다시 켜기: 아이폰은 앱으로 돌아와도 "보임" 신호를 가끔 안 줘서, 연결이 꺼진 채로 남으면
+// 문자가 안 오고 보내기도 안 됨 → 여러 신호(보임·돌아옴·포커스·인터넷 연결·화면 터치)에서 다 깨워요
+function wakeUp() {
+  if (document.hidden) return;
+  clearTimeout(sleepTimer);
+  if (rtdbOff) {
+    rtdbOff = false;
+    try { goOnline(rtdb); } catch (e) { /* 괜찮음 */ }
+  }
+  if (sleeping) {
+    sleeping = false;
+    enableNetwork(db).catch(() => {});
+  }
+}
+window.addEventListener("pageshow", wakeUp);
+window.addEventListener("focus", wakeUp);
+window.addEventListener("online", wakeUp);
+document.addEventListener("pointerdown", wakeUp, { passive: true });
 
 /* ================= 키보드가 올라와도 위쪽(상단바)이 보이게 ================= */
 // 아이폰은 키보드가 올라오면 화면 전체를 위로 밀어 올려서 상단바가 가려짐
@@ -10939,12 +10950,19 @@ const VIDEO_SEC = 20;
 const VIDEO_RAW_MAX = 15 * 1024 * 1024; // 이보다 작으면 그대로 올림
 let videoBusy = false;
 function videoProbe(url) {
+  // 아이폰은 영상 정보를 잘 안 불러와서: load() + 소리 끈 채로 살짝 재생해서 깨우고, 6초 넘으면 포기
   return new Promise((res, rej) => {
     const v = document.createElement("video");
-    v.preload = "metadata"; v.muted = true; v.playsInline = true;
-    v.onloadedmetadata = () => res(v);
-    v.onerror = () => rej(new Error("영상을 못 읽었어요"));
+    v.preload = "auto"; v.muted = true; v.playsInline = true;
+    v.setAttribute("playsinline", ""); v.setAttribute("muted", "");
+    let done = false;
+    const ok = () => { if (done) return; done = true; try { v.pause(); } catch (e) { /* 괜찮음 */ } res(v); };
+    v.onloadedmetadata = ok;
+    v.onerror = () => { if (!done) { done = true; rej(new Error("이 영상은 읽을 수 없어요 (다른 영상으로 해 보세요)")); } };
     v.src = url;
+    try { v.load(); } catch (e) { /* 괜찮음 */ }
+    setTimeout(() => { if (!done) v.play().then(() => v.pause()).catch(() => {}); }, 1200);
+    setTimeout(() => { if (!done) { done = true; rej(new Error("영상 정보를 못 읽었어요. 다시 해 보세요")); } }, 6000);
   });
 }
 async function videoPoster(v) {
@@ -11009,7 +11027,7 @@ async function videoUpload(blob, onPct) {
       x.upload.onprogress = (e) => { if (e.lengthComputable) onPct(Math.round((e.loaded / e.total) * 100)); };
       x.onload = () => {
         if (x.status >= 200 && x.status < 300) { try { res(JSON.parse(x.responseText)); } catch (e) { rej(new Error("서버 답이 이상해요")); } }
-        else rej(new Error(x.responseText || "올리지 못했어요 " + x.status));
+        else rej(new Error(`올리지 못했어요 (${x.status}) ${String(x.responseText || "").slice(0, 120)}`));
       };
       x.onerror = () => rej(new Error("인터넷 연결을 확인해 주세요"));
       x.send(blob);
@@ -11044,7 +11062,15 @@ $("video-input").addEventListener("change", async () => {
     if (dur > VIDEO_SEC + 0.5 || file.size > VIDEO_RAW_MAX || !okType) {
       if (dur > VIDEO_SEC + 0.5 && !confirm(`동영상은 ${VIDEO_SEC}초까지 보낼 수 있어요.\n앞 ${VIDEO_SEC}초만 잘라서 보낼까요?`)) throw new Error("");
       videoStatus("🎬 영상 줄이는 중... (화면을 그대로 두세요)");
-      blob = await videoShrink(url, VIDEO_SEC, (p) => videoStatus(`🎬 영상 줄이는 중 ${p}%`));
+      try {
+        blob = await videoShrink(url, VIDEO_SEC, (p) => videoStatus(`🎬 영상 줄이는 중 ${p}%`));
+        if (!blob || blob.size < 1000) throw new Error("줄인 영상이 비어 있어요");
+      } catch (err) {
+        // 줄이기를 못 하는 폰: 20초 안이고 20MB 아래면 그대로 보냄
+        console.warn("줄이기 실패", err);
+        if (dur <= VIDEO_SEC + 0.5 && file.size <= 20 * 1024 * 1024 && okType) blob = file;
+        else throw new Error(`이 폰에선 영상을 줄일 수 없어요. ${VIDEO_SEC}초 안, 20MB 아래 영상으로 보내 주세요 (${err.message || ""})`);
+      }
     }
     if (blob.size > 20 * 1024 * 1024) throw new Error("영상이 너무 커요 (20MB까지)");
     videoStatus("⬆️ 올리는 중 0%");
