@@ -1714,3 +1714,45 @@ body.gamechat #chess-exit { display: block; }
   .hover-acts button.hidden { display: none; }
   .msg .bubble { cursor: default; }
 }
+
+/* ===== 🥚 이스터에그 ===== */
+.app-version { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.egg-hero { text-align: center; padding: 6px 0 10px; }
+.egg-logo { font-size: 64px; animation: eggWobble 1.2s ease-in-out infinite; display: inline-block; }
+@keyframes eggWobble { 0%, 100% { transform: rotate(-8deg); } 50% { transform: rotate(8deg) scale(1.06); } }
+.egg-title { font-weight: 800; font-size: 17px; margin: 6px 0; }
+.egg-team { font-size: 14px; color: var(--text-sub); line-height: 1.6; }
+.egg-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.egg-row { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "n a" "h a"; gap: 0 10px; padding: 9px 12px; border-radius: 12px; background: var(--input-bg); border: 1px solid var(--border); opacity: .65; }
+.egg-row.got { opacity: 1; border-color: #FAB005; background: #FFF9DB; }
+:root[data-theme="dark"] .egg-row.got { background: #3a3215; }
+.egg-row .en { grid-area: n; font-weight: 800; font-size: 14px; }
+.egg-row .eh { grid-area: h; font-size: 12px; color: var(--text-sub); }
+.egg-row .ea { grid-area: a; align-self: center; font-weight: 700; font-size: 13px; }
+/* 흔들면 채팅방이 우수수 떨어졌다 돌아옴 */
+.egg-fall { animation: eggFall 2.2s cubic-bezier(.5,0,.5,1) both; }
+@keyframes eggFall {
+  0% { transform: none; }
+  35% { transform: translate(var(--fall-x), 110vh) rotate(var(--fall-rot)); opacity: 1; }
+  36% { opacity: 0; transform: translate(0, -40px); }
+  60% { opacity: 1; transform: translate(0, 8px); }
+  75% { transform: translate(0, -4px); }
+  100% { transform: none; opacity: 1; }
+}
+/* 마법 단어 효과 */
+.magic-fx { position: fixed; inset: 0; pointer-events: none; z-index: 90; overflow: hidden; }
+.magic-fx span { position: absolute; top: -50px; animation: magicDown linear both; }
+.magic-fx.up span { top: auto; bottom: -60px; animation-name: magicUp; animation-timing-function: ease-out; }
+@keyframes magicDown { to { transform: translate(var(--sway), 112vh) rotate(200deg); } }
+@keyframes magicUp { 0% { transform: none; opacity: 1; } 85% { opacity: 1; } 100% { transform: translate(var(--sway), -115vh); opacity: 0; } }
+.magic-fx.pop span { animation: magicPop 1.2s ease-out both; }
+@keyframes magicPop { 0% { transform: scale(0); opacity: 0; } 30% { transform: scale(1.4); opacity: 1; } 100% { transform: scale(1) translateY(-40px); opacity: 0; } }
+.magic-shake { animation: magicShake .12s linear 10; }
+@keyframes magicShake { 0%, 100% { translate: 0 0; } 25% { translate: -6px 2px; } 75% { translate: 6px -2px; } }
+.magic-fx.rainbow { display: flex; align-items: center; justify-content: center; animation: rbFade 4s ease both; }
+.magic-fx.rainbow .arc { position: absolute; width: 140vmin; height: 140vmin; border-radius: 50%; top: 30%; left: 50%; transform: translateX(-50%);
+  background: radial-gradient(circle, transparent 52%, #8A6BFF 52%, #8A6BFF 55%, #4AB8FF 55%, #4AB8FF 58%, #5EDC7A 58%, #5EDC7A 61%, #FFE84A 61%, #FFE84A 64%, #FFB44A 64%, #FFB44A 67%, #FF5E5E 67%, #FF5E5E 70%, transparent 70%); opacity: .8; }
+.magic-fx.rainbow .rb-text { position: relative; font-size: 32px; font-weight: 900; color: #fff; background: linear-gradient(90deg, #FF5E5E, #FFB44A, #5EDC7A, #4AB8FF, #8A6BFF); padding: 10px 22px; border-radius: 999px; box-shadow: 0 6px 20px rgba(0,0,0,.25); text-shadow: 0 2px 4px rgba(0,0,0,.25); animation: rbPop .8s cubic-bezier(.2,1.6,.4,1) .2s both; }
+@keyframes rbPop { 0% { transform: scale(0); } 100% { transform: scale(1); } }
+@keyframes rbFade { 0% { opacity: 0; } 15% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .magic-fx span, .egg-fall, .magic-shake { animation-duration: .01s !important; } }

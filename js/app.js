@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261222c";
+import { EMOTICONS } from "./emoticons.js?b=20261225a";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1512,6 +1512,8 @@ function renderShop() {
   earn.append(line(invitedAlready(), "나를 데려온 친구 쓰기", INVITE_COIN, "한 번만 · 둘 다 받아요"));
   if (reviewOn) earn.append(line(gotFirst("review"), "⭐ 리뷰 쓰기 (별점 + 10글자 이상)", REVIEW_COIN, "한 번만 · 아래 이벤트에서"));
   for (const [k, [label, amt]] of Object.entries(FIRST)) earn.append(line(gotFirst(k), label, amt, "한 번만"));
+  { const found = Object.keys(EGGS).filter((k) => gotFirst(k)).length;
+    earn.append(line(found === Object.keys(EGGS).length, `🥚 숨은 업적 찾기 (${found}/${Object.keys(EGGS).length})`, "?", "온챗 어딘가에 숨어 있어요 · 무엇인지는 비밀! 찾을 때마다 코인")); }
   if (!invitedAlready()) {
     const b = el("button", "btn sm", "🎁 초대한 친구 쓰기");
     b.type = "button";
@@ -7100,6 +7102,14 @@ function listenMessages(id, myJoin) {
         olderMessages = olderMessages.concat(pushedOut.filter((m) => !olderIds.has(m.id))).sort((a, b) => a.clientAt - b.clientAt);
       }
       liveMessages = next;
+      // 🥚 마법 단어: 방을 연 뒤에 새로 온(또는 내가 보낸) 메시지만 효과
+      if (!firstSnap) {
+        for (const ch of snap.docChanges()) {
+          if (ch.type !== "added") continue;
+          const m = ch.doc.data();
+          if (m && !m.deleted && (m.type || "text") === "text" && typeof m.text === "string") magicCheck(m.text, m.sender === myPhone);
+        }
+      }
       if (firstSnap) hasMore = next.length >= PAGE;
       firstSnap = false;
       combineMessages();
@@ -11383,3 +11393,156 @@ $("chess-exit").addEventListener("click", () => { closeModal("chess-modal"); chC
   new MutationObserver(fit).observe(box, { childList: true });
   fit();
 })();
+
+/* ================= 🥚 이스터에그 & 숨은 업적 =================
+ * ① 설정 맨 아래 버전 글자를 빠르게 7번 → 비밀 방(온챗팀 소개 + 숨은 업적)
+ * ③ 채팅 목록에서 폰 흔들기 → 채팅방들이 우수수 떨어졌다 돌아옴
+ * ④ 마법 단어 → 보내는 사람·받는 사람 둘 다 화면 효과
+ * ⑧ 찾을 때마다 코인 (코인 문서 first.{eggVer7 …} = true, 규칙 firstBonus 와 같은 방식, 한 번씩만)
+ */
+const EGGS = {
+  eggVer7: { name: "🔍 탐험가", hint: "설정 맨 아래 버전을 7번 눌렀어요", amt: 5 },
+  eggShake: { name: "📳 지진 발생", hint: "채팅 목록에서 폰을 흔들었어요", amt: 5 },
+  eggMagic: { name: "✨ 마법사", hint: "마법 단어를 처음 보냈어요", amt: 5 },
+  eggAll: { name: "🧙 대마법사", hint: "마법 단어 5개를 다 보냈어요", amt: 15 },
+};
+let eggBusy = false;
+async function claimEgg(k) {
+  if (PANE || !myPhone || !EGGS[k] || !myCoins.loaded || gotFirst(k) || eggBusy || firstFailed.has(k)) return;
+  eggBusy = true;
+  try {
+    const ref = coinRef(myPhone);
+    if (!(await getDoc(ref)).exists()) await setDoc(ref, { n: 0, streak: 0, packs: {} });
+    await updateDoc(ref, { n: increment(EGGS[k].amt), ["first." + k]: true });
+    const found = Object.keys(EGGS).filter((x) => x === k || gotFirst(x)).length;
+    toast(`🥚 숨은 업적 "${EGGS[k].name}" 발견! 🪙 +${EGGS[k].amt} (${found}/${Object.keys(EGGS).length})`);
+    confetti();
+  } catch (err) { console.warn(err); firstFailed.add(k); }
+  eggBusy = false;
+}
+
+// ---------- ① 버전 7번 → 비밀 방 ----------
+let verTaps = 0, verTimer = null;
+$("app-version").addEventListener("click", () => {
+  clearTimeout(verTimer);
+  verTimer = setTimeout(() => { verTaps = 0; }, 1500);
+  verTaps++;
+  if (verTaps >= 4 && verTaps < 7) toast(`🤫 비밀까지 ${7 - verTaps}번...`);
+  if (verTaps >= 7) { verTaps = 0; openSecretRoom(); claimEgg("eggVer7"); }
+});
+function openSecretRoom() {
+  const list = $("egg-list");
+  list.replaceChildren(...Object.entries(EGGS).map(([k, e]) => {
+    const got = gotFirst(k) || k === "eggVer7";
+    const r = el("div", "egg-row" + (got ? " got" : ""));
+    r.append(el("span", "en", got ? e.name : "❓ ???"), el("span", "eh", got ? e.hint : "아직 비밀이에요"), el("span", "ea", `🪙 ${e.amt}`));
+    return r;
+  }));
+  openModal("egg-modal");
+  setTimeout(confetti, 200);
+}
+
+// ---------- ③ 폰 흔들기 → 채팅방이 우수수 ----------
+let lastShake = 0, prevAcc = null, motionOn = false;
+function onMotion(e) {
+  const a2 = e.accelerationIncludingGravity;
+  if (!a2 || a2.x == null) return;
+  if (prevAcc) {
+    const d = Math.abs(a2.x - prevAcc.x) + Math.abs(a2.y - prevAcc.y) + Math.abs(a2.z - prevAcc.z);
+    if (d > 32 && Date.now() - lastShake > 2500) { lastShake = Date.now(); shakeRooms(); }
+  }
+  prevAcc = { x: a2.x, y: a2.y, z: a2.z };
+}
+function startMotion() {
+  if (motionOn || PANE || typeof DeviceMotionEvent === "undefined") return;
+  motionOn = true;
+  window.addEventListener("devicemotion", onMotion);
+}
+function shakeRooms() {
+  // 채팅 목록이 보일 때만
+  if (!$("chat-screen").classList.contains("hidden") || $("main-screen").classList.contains("hidden")) return;
+  const tab = document.querySelector("#tab-chats");
+  if (!tab || tab.classList.contains("hidden")) return;
+  const rows = [...document.querySelectorAll("#room-list > *")].slice(0, 30);
+  if (!rows.length) return;
+  rows.forEach((r, i) => {
+    r.style.setProperty("--fall-rot", (Math.random() * 50 - 25).toFixed(0) + "deg");
+    r.style.setProperty("--fall-x", (Math.random() * 60 - 30).toFixed(0) + "px");
+    r.style.animationDelay = (i * 0.04).toFixed(2) + "s";
+    r.classList.remove("egg-fall"); void r.offsetWidth; r.classList.add("egg-fall");
+  });
+  buzz([80, 40, 80]);
+  setTimeout(() => rows.forEach((r) => { r.classList.remove("egg-fall"); r.style.animationDelay = ""; }), 2600);
+  claimEgg("eggShake");
+}
+// 안드로이드·컴퓨터는 바로, 아이폰은 허락이 필요해서 채팅 목록을 처음 누를 때 한 번만 물어봄
+if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+  const ask = () => {
+    let asked = false;
+    try { asked = localStorage.getItem("onchat-motion-asked") === "1"; } catch (e) { /* 괜찮음 */ }
+    if (asked) { DeviceMotionEvent.requestPermission().then((s) => { if (s === "granted") startMotion(); }).catch(() => {}); return; }
+    try { localStorage.setItem("onchat-motion-asked", "1"); } catch (e) { /* 괜찮음 */ }
+    DeviceMotionEvent.requestPermission().then((s) => { if (s === "granted") startMotion(); }).catch(() => {});
+  };
+  $("room-list").addEventListener("click", ask, { once: true });
+} else startMotion();
+
+// ---------- ④ 마법 단어 ----------
+const MAGIC = [
+  { id: "xmas", test: (t) => /메리\s*크리스마스|merry\s*christmas/i.test(t), run: () => magicRain(["❄️", "❅", "❆", "⛄"], "down", 46) },
+  { id: "bday", test: (t) => /생일\s*축하/.test(t), run: () => magicRain(["🎈", "🎈", "🎉", "🎂"], "up", 30) },
+  { id: "love", test: (t) => /사랑해/.test(t), run: () => magicRain(["💖", "💕", "❤️", "💗"], "up", 34) },
+  { id: "lol", test: (t) => /ㅋ{10,}/.test(t), run: magicLaugh },
+  { id: "best", test: (t) => /온챗\s*최고/.test(t), run: magicRainbow },
+];
+let magicBusy = 0;
+function magicCheck(text, mine) {
+  const hit = MAGIC.find((x) => x.test(text));
+  if (!hit || Date.now() - magicBusy < 3500) return;
+  magicBusy = Date.now();
+  hit.run();
+  if (!mine || PANE) return;
+  claimEgg("eggMagic");
+  const key = "onchat-magic-" + myPhone;
+  let used = [];
+  try { used = JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) { used = []; }
+  if (!used.includes(hit.id)) { used.push(hit.id); try { localStorage.setItem(key, JSON.stringify(used)); } catch (e) { /* 괜찮음 */ } }
+  if (MAGIC.every((x) => used.includes(x.id))) setTimeout(() => claimEgg("eggAll"), 2500);
+}
+function magicRain(chars, dir, n) {
+  const box = el("div", "magic-fx " + dir);
+  for (let i = 0; i < n; i++) {
+    const s = el("span", "", chars[i % chars.length]);
+    s.style.left = Math.random() * 100 + "%";
+    s.style.fontSize = 18 + Math.random() * 22 + "px";
+    s.style.animationDuration = 3 + Math.random() * 2.5 + "s";
+    s.style.animationDelay = Math.random() * 1.6 + "s";
+    s.style.setProperty("--sway", (Math.random() * 80 - 40).toFixed(0) + "px");
+    box.append(s);
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 7000);
+}
+function magicLaugh() {
+  const scr = $("chat-screen");
+  scr.classList.remove("magic-shake"); void scr.offsetWidth; scr.classList.add("magic-shake");
+  setTimeout(() => scr.classList.remove("magic-shake"), 1300);
+  const box = el("div", "magic-fx pop");
+  for (let i = 0; i < 14; i++) {
+    const s = el("span", "", ["ㅋ", "ㅋㅋ", "😂", "🤣"][i % 4]);
+    s.style.left = 8 + Math.random() * 84 + "%";
+    s.style.top = 15 + Math.random() * 65 + "%";
+    s.style.animationDelay = Math.random() * 0.8 + "s";
+    s.style.fontSize = 22 + Math.random() * 20 + "px";
+    box.append(s);
+  }
+  document.body.append(box);
+  buzz([40, 30, 40, 30, 40]);
+  setTimeout(() => box.remove(), 2600);
+}
+function magicRainbow() {
+  const box = el("div", "magic-fx rainbow");
+  box.append(el("div", "arc"), el("div", "rb-text", "🌈 온챗 최고! 🌈"));
+  document.body.append(box);
+  setTimeout(() => box.remove(), 4200);
+}

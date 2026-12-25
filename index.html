@@ -11,10 +11,10 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261222c">
+  <link rel="stylesheet" href="css/style.css?b=20261225a">
   <!-- 빨리 열리게: 필요한 프로그램 파일을 한꺼번에 미리 받기 -->
-  <link rel="modulepreload" href="js/app.js?b=20261222c">
-  <link rel="modulepreload" href="js/emoticons.js?b=20261222c">
+  <link rel="modulepreload" href="js/app.js?b=20261225a">
+  <link rel="modulepreload" href="js/emoticons.js?b=20261225a">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
@@ -782,6 +782,23 @@
     </div>
     <div id="video-status" class="video-status hidden"></div>
 
+    <div id="egg-modal" class="overlay hidden">
+      <div class="sheet egg-sheet">
+        <div class="sheet-head">
+          <h3>🤫 비밀의 방</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="egg-hero">
+          <div class="egg-logo">🥚</div>
+          <p class="egg-title">축하해요! 비밀의 방을 찾았어요</p>
+          <p class="egg-team">OnChat 은 <b>온챗팀</b>이 만들었어요.<br>온챗팀이 누구냐고요? <b>너와 나 둘</b> ㅋㅋ 🧑‍💻🤖</p>
+        </div>
+        <h4 class="shop-h">🏆 숨은 업적</h4>
+        <div id="egg-list" class="egg-list"></div>
+        <p class="oc-help">나머지는 직접 찾아보세요. 힌트: 폰을 움직여 보거나, 특별한 말을 보내 보세요 ✨</p>
+      </div>
+    </div>
+
     <div id="coin-give-modal" class="overlay hidden">
       <div class="sheet scroll">
         <div class="sheet-head">
@@ -1268,6 +1285,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261222c"></script>
+  <script type="module" src="js/app.js?b=20261225a"></script>
 </body>
 </html>
