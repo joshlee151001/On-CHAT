@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261225a";
+import { EMOTICONS } from "./emoticons.js?b=20261225d";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -39,6 +39,8 @@ import {
   arrayRemove,
   disableNetwork,
   enableNetwork,
+  deleteField,
+  addDoc,
 } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {
   getDatabase,
@@ -2439,7 +2441,14 @@ function renderMembers() {
         const kick = el("button", "btn sm danger", "탈퇴");
         kick.type = "button"; kick.title = "강제 탈퇴";
         kick.addEventListener("click", (e) => { e.stopPropagation(); kickUser(u); });
-        tools.append(coin, kick);
+        const devReset = el("button", "btn sm ghost", "📱");
+        devReset.type = "button"; devReset.title = "로그인 기기 목록 초기화 (기기를 잃어버렸을 때)";
+        devReset.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (!confirm(`${u.nickname || u.phone} 님의 로그인 기기 목록을 비울까요?\n기기를 잃어버려서 승인을 못 받을 때 써요. 다음에 처음 로그인한 기기가 믿는 기기가 돼요.`)) return;
+          try { await deleteDoc(doc(db, "devices", u.phone)); toast("📱 기기 목록을 비웠어요"); } catch (err) { console.warn(err); toast("비우지 못했어요 (Firestore 규칙 확인)"); }
+        });
+        tools.append(coin, devReset, kick);
         row.append(tools);
       }
       return row;
@@ -4728,6 +4737,7 @@ async function doSignup(nickname, phone, email, password) {
 async function doLogin(phone, email, password) {
   const { user } = await signInWithEmailAndPassword(auth, email, password);
   loginPhone = phone;
+  freshLogin = true; // 🔐 방금 비밀번호로 로그인 → 처음 보는 기기면 다른 기기 승인
   await afterVerified(user);
 }
 
@@ -4894,7 +4904,9 @@ async function afterVerified(user) {
     }
     loginPhone = "";
     clearPending(user.email);
-    enterMain(phone);
+    const fresh = freshLogin;
+    freshLogin = false;
+    await deviceGate(phone, fresh);
     return;
   }
 
@@ -4959,6 +4971,8 @@ async function createProfile(user, phone, nickname) {
   }
   await batch.commit();
   clearPending(user.email);
+  freshLogin = false;
+  trustThisDevice(phone).catch(() => {}); // 새로 가입한 기기 = 첫 번째 믿는 기기
   enterMain(phone);
 }
 
@@ -5106,7 +5120,7 @@ function enterMain(phone) {
 
   stopListeners = PANE
     ? [stopMe, stopFriends, stopRooms, stopBlocked, startCoins(phone), startBanWatch(phone)] // 옆 칸: 전화 받기·공지·선물 알림은 바깥 창만
-    : [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startCoins(phone), startBanWatch(phone)];
+    : [stopMe, stopFriends, stopRooms, stopBlocked, listenIncomingCalls(phone), startOfficial(phone), startGifts(phone), startCoins(phone), startBanWatch(phone), startLoginWatch(phone), startDeviceWatch(phone)];
   startPresence();
   if (!PANE) checkPushHealth();
 
@@ -11475,17 +11489,21 @@ function shakeRooms() {
   setTimeout(() => rows.forEach((r) => { r.classList.remove("egg-fall"); r.style.animationDelay = ""; }), 2600);
   claimEgg("eggShake");
 }
-// 안드로이드·컴퓨터는 바로, 아이폰은 허락이 필요해서 채팅 목록을 처음 누를 때 한 번만 물어봄
-if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
-  const ask = () => {
-    let asked = false;
-    try { asked = localStorage.getItem("onchat-motion-asked") === "1"; } catch (e) { /* 괜찮음 */ }
-    if (asked) { DeviceMotionEvent.requestPermission().then((s) => { if (s === "granted") startMotion(); }).catch(() => {}); return; }
-    try { localStorage.setItem("onchat-motion-asked", "1"); } catch (e) { /* 괜찮음 */ }
-    DeviceMotionEvent.requestPermission().then((s) => { if (s === "granted") startMotion(); }).catch(() => {});
-  };
-  $("room-list").addEventListener("click", ask, { once: true });
-} else startMotion();
+// 흔들기 허용: 갑자기 묻지 않아요. 설정 → 카메라·마이크·흔들기 허용에서 한 번 허용하면
+// 그다음부터는 앱을 켤 때 화면을 처음 누르는 순간 조용히 다시 켜요 (이미 허용했으면 다시 안 물어봄)
+const MOTION_NEEDS_ASK = typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function";
+function motionOk() { try { return localStorage.getItem("onchat-motion-ok") === "1"; } catch (e) { return false; } }
+async function askMotion() {
+  if (!MOTION_NEEDS_ASK) { startMotion(); return "granted"; }
+  try {
+    const s = await DeviceMotionEvent.requestPermission();
+    if (s === "granted") { startMotion(); try { localStorage.setItem("onchat-motion-ok", "1"); } catch (e) { /* 괜찮음 */ } }
+    else { try { localStorage.removeItem("onchat-motion-ok"); } catch (e) { /* 괜찮음 */ } }
+    return s;
+  } catch (e) { return "unknown"; }
+}
+if (!MOTION_NEEDS_ASK) startMotion();
+else if (motionOk() || !isIOS()) document.addEventListener("pointerdown", () => { askMotion(); }, { once: true }); // 아이폰이 아닌 기기는 묻지 않고 바로 허용돼요
 
 // ---------- ④ 마법 단어 ----------
 const MAGIC = [
@@ -11546,3 +11564,230 @@ function magicRainbow() {
   document.body.append(box);
   setTimeout(() => box.remove(), 4200);
 }
+
+/* ================= 🎤📷 카메라·마이크 허용 =================
+ * 허락을 "기억"하는 건 앱이 아니라 폰 브라우저가 해요. 여기서는
+ *  ① 지금 상태를 보여 주고 ② 한 번에 허용을 받아 두고 ③ "항상 허용"으로 바꾸는 법을 기기별로 알려 줘요.
+ * (아이폰 홈 화면 앱은 애플 제한 때문에 앱을 다시 켜면 또 물어볼 수 있어요)
+ */
+async function permState(name) {
+  try { return (await navigator.permissions.query({ name })).state; } catch (e) { return "unknown"; }
+}
+const PERM_TXT = { granted: "✅ 허용됨", denied: "⛔ 막힘", prompt: "❔ 쓸 때마다 물어봄", unknown: "❔ 알 수 없음" };
+async function renderPerm() {
+  const [cam, mic] = await Promise.all([permState("camera"), permState("microphone")]);
+  const mot = !MOTION_NEEDS_ASK ? (typeof DeviceMotionEvent === "undefined" ? "none" : "granted") : (motionOn || motionOk()) ? "granted" : "prompt";
+  $("perm-state").replaceChildren(
+    el("div", "perm-line", `📷 카메라: ${PERM_TXT[cam] || cam}`),
+    el("div", "perm-line", `🎤 마이크: ${PERM_TXT[mic] || mic}`),
+    el("div", "perm-line", `📳 움직임(흔들기): ${mot === "none" ? "이 기기엔 없어요" : PERM_TXT[mot] || mot}`),
+  );
+  $("perm-sub").textContent = cam === "granted" && mic === "granted" ? "✅ 카메라·마이크 허용돼 있어요" : "한 번 허용해 두면 계속 써요";
+  const ios = isIOS(), android = /android/i.test(navigator.userAgent);
+  const steps = ios ? [
+    "① 위 '지금 한 번에 허용하기'를 누르고 둘 다 '허용'",
+    "② 아이폰 설정 앱 → 앱 → Safari → 카메라 · 마이크 → '허용'으로 바꾸기 ('묻기'가 아니라)",
+    "③ Safari 로 온챗을 열었다면: 주소창의 '가가'(aA) → 웹 사이트 설정 → 카메라 · 마이크 '허용'",
+    "⚠️ 홈 화면에 추가한 온챗은 애플이 막아 둔 부분이 있어서, 앱을 완전히 껐다 켜면 한 번 더 물어볼 수 있어요. 앱을 켜 둔 동안에는 다시 안 물어봐요.",
+  ] : android ? [
+    "① 위 '지금 한 번에 허용하기'를 누르고, 물어보면 '이번만 허용'이 아니라 '앱 사용 중에 허용' / '허용'을 고르기",
+    "② 예전에 '이번만'을 골랐다면: 크롬으로 온챗 주소를 열기 → 주소창 왼쪽 아이콘 → 권한 → 카메라 · 마이크 '허용'",
+    "③ 그래도 계속 물어보면: 폰 설정 → 애플리케이션 → Chrome(또는 삼성 인터넷) → 권한 → 카메라 · 마이크 '항상 허용' 또는 '앱 사용 중에만 허용'",
+  ] : [
+    "① 위 '지금 한 번에 허용하기'를 누르고 '허용' (크롬은 '이 사이트를 방문하는 동안 허용')",
+    "② 주소창 왼쪽 아이콘(자물쇠 모양) → 사이트 설정 → 카메라 · 마이크 '허용'",
+  ];
+  $("perm-guide").replaceChildren(el("p", "ugc-pl", "항상 허용으로 바꾸는 법"), ...steps.map((s) => el("p", "perm-step", s)));
+}
+$("perm-row").addEventListener("click", () => { openModal("perm-modal"); renderPerm(); });
+$("perm-ask").addEventListener("click", async () => {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast("이 브라우저는 카메라·마이크를 못 써요");
+  // 흔들기 허락은 버튼을 누른 바로 그 순간에 물어야 해서 먼저
+  const mres = await askMotion();
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+    s.getTracks().forEach((t) => t.stop()); // 허락만 받고 바로 끔
+    toast(mres === "granted" ? "✅ 카메라·마이크·흔들기를 허용했어요" : "✅ 카메라·마이크를 허용했어요");
+  } catch (err) {
+    toast(err && err.name === "NotAllowedError" ? "⛔ 막혀 있어요. 아래 방법으로 '허용'으로 바꿔 주세요" : "카메라·마이크를 켜지 못했어요 (다른 앱이 쓰는 중일 수 있어요)");
+  }
+  renderPerm();
+});
+
+/* ================= 🔐 새 기기 로그인 = 다른 기기에서 승인 =================
+ * devices/{번호} = { list: { 기기번호: { name, at } }, revoked: { 기기번호: 시간 } }
+ * loginReq/{id}  = { phone, code(4자리), dev, name, at, state: "wait" | "ok" | "no" }
+ * - 비밀번호를 쳐서 로그인했는데, 이미 믿는 기기가 있고 이 기기는 처음이면 → 승인 화면
+ * - 원래 쓰던 기기(온챗이 켜져 있으면 바로, 꺼져 있으면 알림)에서 숫자 확인 후 '허락'
+ * - 원래 로그인돼 있던 기기, 새로 가입한 기기, 믿는 기기가 하나도 없을 때는 그냥 들어감
+ * - 010-0000-0000(시험용)은 승인 없이
+ * ⚠️ 앱이 하는 잠금이라, 코드를 고쳐서 우회하는 해커까지 막지는 못해요 (보통 사람이 남의 비밀번호로 들어오는 건 막음)
+ */
+const TEST_PHONE = "01000000000";
+let freshLogin = false;
+function devName() {
+  const ua = navigator.userAgent;
+  const os = /iPhone/.test(ua) ? "아이폰" : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "아이패드" : /SM-|Galaxy|SAMSUNG/i.test(ua) ? "갤럭시" : /Android/.test(ua) ? "안드로이드 폰" : /Windows/.test(ua) ? "윈도우 컴퓨터" : /Macintosh/.test(ua) ? "맥" : /Linux|CrOS/.test(ua) ? "컴퓨터" : "기기";
+  const br = /SamsungBrowser/.test(ua) ? "삼성 인터넷" : /Edg\//.test(ua) ? "엣지" : /CriOS|Chrome\//.test(ua) ? "크롬" : /Safari\//.test(ua) ? "사파리" : /Firefox|FxiOS/.test(ua) ? "파이어폭스" : "";
+  const app = window.matchMedia && matchMedia("(display-mode: standalone)").matches ? " 앱" : br ? ` ${br}` : "";
+  return (os + app).slice(0, 30);
+}
+async function trustThisDevice(phone) {
+  if (!DEV_ID || phone === TEST_PHONE) return;
+  await setDoc(doc(db, "devices", phone), { list: { [DEV_ID]: { name: devName(), at: Date.now() } }, revoked: { [DEV_ID]: deleteField() } }, { merge: true });
+}
+async function deviceGate(phone, fresh) {
+  if (PANE || phone === TEST_PHONE || !DEV_ID) return enterMain(phone);
+  let d = {};
+  try {
+    const snap = await getDoc(doc(db, "devices", phone));
+    d = snap.exists() ? snap.data() : {};
+  } catch (err) {
+    console.warn("기기 목록을 못 읽음 (규칙을 아직 안 붙였을 수 있음)", err);
+    return enterMain(phone); // 규칙이 없으면 예전처럼
+  }
+  const list = d.list || {}, revoked = d.revoked || {};
+  // 다른 기기에서 "로그아웃 시키기"를 당한 기기가 자동 로그인하려는 경우
+  if (!fresh && revoked[DEV_ID]) {
+    await signOut(auth);
+    showWelcome();
+    showLoginMsg("이 기기는 다른 기기에서 로그아웃됐어요. 다시 로그인해 주세요.");
+    return;
+  }
+  if (list[DEV_ID] && !revoked[DEV_ID]) {
+    if (Date.now() - (list[DEV_ID].at || 0) > 86400000) trustThisDevice(phone).catch(() => {}); // 하루에 한 번 '마지막 사용' 갱신
+    return enterMain(phone);
+  }
+  const others = Object.keys(list).filter((k) => k !== DEV_ID && !revoked[k]);
+  if (!fresh || !others.length) { // 원래 로그인돼 있던 기기 · 믿는 기기가 없음 → 이 기기를 믿는 기기로
+    await trustThisDevice(phone).catch(() => {});
+    return enterMain(phone);
+  }
+  return waitApproval(phone);
+}
+let gateStop = null, gateTimer = null, gateReq = "";
+async function waitApproval(phone) {
+  const code = String(Math.floor(1000 + Math.random() * 9000));
+  $("dev-gate-code").textContent = code;
+  $("dev-gate-name").textContent = devName();
+  $("dev-gate-msg").textContent = "기다리는 중...";
+  $("dev-gate-lost").classList.add("hidden");
+  $("dev-gate").classList.remove("hidden");
+  hideSplash();
+  try {
+    const ref = await addDoc(collection(db, "loginReq"), { phone, code, dev: DEV_ID, name: devName(), at: Date.now(), state: "wait" });
+    gateReq = ref.id;
+    pushApi("/loginping", { name: devName() }).catch(() => {}); // 꺼져 있는 다른 기기에 알림
+    gateStop = onSnapshot(ref, async (snap) => {
+      const s = snap.exists() ? snap.data().state : "gone";
+      if (s === "ok") {
+        const done = gateReq;
+        closeGate(false);
+        await trustThisDevice(phone).catch(() => {});
+        if (done) deleteDoc(doc(db, "loginReq", done)).catch(() => {}); // 다 쓴 요청은 지움
+        toast("🔐 허락받았어요! 환영해요");
+        enterMain(phone);
+      } else if (s === "no" || s === "gone") {
+        closeGate(true);
+        await signOut(auth);
+        showWelcome();
+        showLoginMsg(s === "no" ? "다른 기기에서 거절했어요. 내가 한 게 아니라면 비밀번호를 바꿔 주세요." : "로그인 요청이 없어졌어요. 다시 해 주세요.");
+      }
+    });
+    gateTimer = setTimeout(async () => { // 5분 지나면 끝
+      closeGate(true);
+      await signOut(auth);
+      showWelcome();
+      showLoginMsg("5분 안에 허락을 못 받았어요. 다시 로그인해 주세요.");
+    }, 5 * 60000);
+  } catch (err) {
+    console.warn("승인 요청을 못 만듦 (규칙 확인)", err);
+    closeGate(false);
+    enterMain(phone); // 규칙이 아직 없으면 예전처럼 들어감
+  }
+}
+function closeGate(deleteReq) {
+  if (gateStop) gateStop();
+  gateStop = null;
+  clearTimeout(gateTimer);
+  if (deleteReq && gateReq) deleteDoc(doc(db, "loginReq", gateReq)).catch(() => {});
+  gateReq = "";
+  $("dev-gate").classList.add("hidden");
+}
+$("dev-gate-cancel").addEventListener("click", async () => {
+  closeGate(true);
+  await signOut(auth);
+  showWelcome();
+});
+$("dev-gate-lost-btn").addEventListener("click", () => $("dev-gate-lost").classList.toggle("hidden"));
+
+// ---------- 원래 쓰던 기기: 승인 요청 받기 ----------
+const shownReq = new Set();
+function startLoginWatch(phone) {
+  if (PANE || phone === TEST_PHONE) return () => {};
+  return onSnapshot(query(collection(db, "loginReq"), where("phone", "==", phone)), (snap) => {
+    for (const d of snap.docs) {
+      const r = d.data();
+      if (r.state !== "wait" || r.dev === DEV_ID || Date.now() - (r.at || 0) > 5 * 60000 || shownReq.has(d.id)) continue;
+      shownReq.add(d.id);
+      showApprove(d.id, r);
+    }
+  }, (err) => console.warn("승인 요청 감시 실패", err));
+}
+function showApprove(id, r) {
+  $("approve-name").textContent = r.name || "새 기기";
+  $("approve-time").textContent = new Date(r.at || Date.now()).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  $("approve-code").textContent = r.code || "????";
+  $("approve-modal").dataset.id = id;
+  openModal("approve-modal");
+  buzz([120, 60, 120]);
+  playDing();
+}
+async function answerApprove(ok) {
+  const id = $("approve-modal").dataset.id;
+  closeModal("approve-modal");
+  if (!id) return;
+  try {
+    await updateDoc(doc(db, "loginReq", id), { state: ok ? "ok" : "no" });
+    toast(ok ? "🔐 허락했어요" : "🚫 거절했어요. 내가 한 게 아니면 비밀번호를 바꿔 주세요");
+  } catch (err) { console.warn(err); toast("답하지 못했어요 (요청 시간이 지났을 수 있어요)"); }
+}
+$("approve-yes").addEventListener("click", () => answerApprove(true));
+$("approve-no").addEventListener("click", () => answerApprove(false));
+
+// ---------- 설정: 로그인한 기기 (다른 기기 로그아웃 시키기) ----------
+function startDeviceWatch(phone) {
+  if (PANE || phone === TEST_PHONE) return () => {};
+  return onSnapshot(doc(db, "devices", phone), (snap) => {
+    const d = snap.exists() ? snap.data() : {};
+    myDevices = d;
+    if ((d.revoked || {})[DEV_ID]) { // 다른 기기에서 이 기기를 로그아웃 시킴
+      toast("이 기기는 다른 기기에서 로그아웃됐어요");
+      setTimeout(() => signOut(auth), 800);
+    }
+    if (!$("devices-modal").classList.contains("hidden")) renderDevices();
+  }, () => {});
+}
+let myDevices = {};
+function renderDevices() {
+  const list = Object.entries(myDevices.list || {}).filter(([k]) => !(myDevices.revoked || {})[k]).sort((a2, b2) => (b2[1].at || 0) - (a2[1].at || 0));
+  $("devices-list").replaceChildren(...(list.length ? list : [[DEV_ID, { name: devName(), at: Date.now() }]]).map(([k, v]) => {
+    const row = el("div", "dev-row");
+    const me2 = k === DEV_ID;
+    row.append(el("span", "dn", (me2 ? "📍 " : "📱 ") + (v.name || "기기") + (me2 ? " (이 기기)" : "")), el("span", "dt", "마지막 사용 " + timeAgo(v.at || Date.now())));
+    if (!me2) {
+      const b = el("button", "btn sm ghost", "로그아웃 시키기");
+      b.type = "button";
+      b.addEventListener("click", async () => {
+        if (!confirm(`'${v.name || "기기"}'를 로그아웃 시킬까요? 그 기기는 다시 로그인하려면 승인을 받아야 해요.`)) return;
+        try {
+          await updateDoc(doc(db, "devices", myPhone), { [`list.${k}`]: deleteField(), [`revoked.${k}`]: Date.now() });
+          toast("로그아웃 시켰어요");
+        } catch (err) { console.warn(err); toast("하지 못했어요"); }
+      });
+      row.append(b);
+    }
+    return row;
+  }));
+}
+$("devices-row").addEventListener("click", () => { renderDevices(); openModal("devices-modal"); });

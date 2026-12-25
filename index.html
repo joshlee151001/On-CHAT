@@ -11,10 +11,10 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261225a">
+  <link rel="stylesheet" href="css/style.css?b=20261225d">
   <!-- 빨리 열리게: 필요한 프로그램 파일을 한꺼번에 미리 받기 -->
-  <link rel="modulepreload" href="js/app.js?b=20261225a">
-  <link rel="modulepreload" href="js/emoticons.js?b=20261225a">
+  <link rel="modulepreload" href="js/app.js?b=20261225d">
+  <link rel="modulepreload" href="js/emoticons.js?b=20261225d">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
@@ -204,6 +204,12 @@
           <span>알림 진동<small class="setting-sub" id="buzz-sub"></small></span> <span id="buzz-switch" class="switch"></span>
         </button>
         <div class="section-title">앱</div>
+        <button id="devices-row" class="setting-row">
+          <span>🔐 로그인한 기기<small class="setting-sub">새 기기는 원래 쓰던 기기에서 허락해야 들어와요</small></span> <span class="setting-value">›</span>
+        </button>
+        <button id="perm-row" class="setting-row">
+          <span>🎤📷📳 카메라·마이크·흔들기 허용<small class="setting-sub" id="perm-sub">한 번 허용해 두면 계속 써요</small></span> <span class="setting-value">›</span>
+        </button>
         <button id="ac-user-row" class="setting-row hidden">
           <span>🖱️ 오토클리커<small class="setting-sub">선물받은 기능 · 정한 곳을 자동으로 계속 눌러요</small></span> <span class="setting-value">›</span>
         </button>
@@ -795,7 +801,53 @@
         </div>
         <h4 class="shop-h">🏆 숨은 업적</h4>
         <div id="egg-list" class="egg-list"></div>
-        <p class="oc-help">나머지는 직접 찾아보세요. 힌트: 폰을 움직여 보거나, 특별한 말을 보내 보세요 ✨</p>
+        <p class="oc-help">나머지는 직접 찾아보세요. 힌트: 폰을 움직여 보거나, 특별한 말을 보내 보세요 ✨<br>(아이폰은 설정 → 카메라·마이크·흔들기 허용을 먼저 해 두세요)</p>
+      </div>
+    </div>
+
+    <div id="perm-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>🎤📷📳 카메라·마이크·흔들기 허용</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="perm-state" class="perm-state"></div>
+        <button id="perm-ask" class="btn" type="button">지금 한 번에 허용하기</button>
+        <div id="perm-guide" class="perm-guide"></div>
+      </div>
+    </div>
+
+    <!-- 🔐 새 기기: 승인 기다리기 -->
+    <div id="dev-gate" class="dev-gate hidden">
+      <div class="dg-box">
+        <div class="dg-ic">🔐</div>
+        <h2>원래 쓰던 기기에서 허락해 주세요</h2>
+        <p class="dg-sub">이 기기(<b id="dev-gate-name"></b>)는 처음이에요.<br>원래 쓰던 폰이나 컴퓨터의 온챗에 알림이 가요.<br>아래 숫자가 같은지 확인하고 <b>허락</b>을 눌러 주세요.</p>
+        <div id="dev-gate-code" class="dg-code">0000</div>
+        <p id="dev-gate-msg" class="dg-msg"></p>
+        <button id="dev-gate-cancel" class="btn ghost" type="button">취소하고 나가기</button>
+        <button id="dev-gate-lost-btn" class="dg-link" type="button">원래 기기를 잃어버렸어요</button>
+        <p id="dev-gate-lost" class="dg-lost hidden">원래 기기가 없으면 온챗 제작자에게 연락해서 "로그인 기기 초기화"를 부탁해 주세요. 초기화한 다음 다시 로그인하면 바로 들어갈 수 있어요.</p>
+      </div>
+    </div>
+    <div id="approve-modal" class="overlay hidden">
+      <div class="sheet">
+        <div class="sheet-head"><h3>🔐 새 기기 로그인 요청</h3><button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <p class="oc-help"><b id="approve-name"></b>에서 <span id="approve-time"></span>에 내 계정으로 로그인하려고 해요.</p>
+        <p class="oc-help">그 기기 화면의 숫자가 이것과 같나요?</p>
+        <div id="approve-code" class="dg-code">0000</div>
+        <div class="approve-btns">
+          <button id="approve-no" class="btn ghost" type="button">🚫 거절</button>
+          <button id="approve-yes" class="btn" type="button">✅ 허락</button>
+        </div>
+        <p class="oc-help">내가 한 게 아니라면 거절하고 비밀번호를 바꿔 주세요.</p>
+      </div>
+    </div>
+    <div id="devices-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head"><h3>🔐 로그인한 기기</h3><button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <p class="oc-help">새 기기에서 로그인하면 여기 있는 기기 중 하나에서 허락해야 들어올 수 있어요. 모르는 기기가 있으면 로그아웃 시키세요.</p>
+        <div id="devices-list" class="devices-list"></div>
       </div>
     </div>
 
@@ -1285,6 +1337,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261225a"></script>
+  <script type="module" src="js/app.js?b=20261225d"></script>
 </body>
 </html>

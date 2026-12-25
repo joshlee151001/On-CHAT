@@ -1756,3 +1756,29 @@ body.gamechat #chess-exit { display: block; }
 @keyframes rbPop { 0% { transform: scale(0); } 100% { transform: scale(1); } }
 @keyframes rbFade { 0% { opacity: 0; } 15% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .magic-fx span, .egg-fall, .magic-shake { animation-duration: .01s !important; } }
+
+/* ===== 카메라·마이크 허용 ===== */
+.perm-state { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
+.perm-line { padding: 10px 12px; border-radius: 12px; background: var(--input-bg); border: 1px solid var(--border); font-weight: 700; font-size: 14px; }
+#perm-ask { width: 100%; margin-bottom: 10px; }
+.perm-step { font-size: 13px; line-height: 1.55; margin: 6px 0; color: var(--text); }
+
+/* ===== 🔐 새 기기 승인 ===== */
+.dev-gate { position: fixed; inset: 0; z-index: 95; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.dev-gate.hidden { display: none; }
+.dg-box { max-width: 380px; width: 100%; text-align: center; display: flex; flex-direction: column; gap: 10px; }
+.dg-ic { font-size: 56px; }
+.dg-box h2 { font-size: 20px; margin: 0; }
+.dg-sub { font-size: 14px; color: var(--text-sub); line-height: 1.6; margin: 0; }
+.dg-code { font-size: 46px; font-weight: 900; letter-spacing: 12px; padding: 14px 0 14px 12px; border-radius: 18px; background: var(--primary-soft); color: var(--primary-dark); margin: 6px 0; text-align: center; font-variant-numeric: tabular-nums; }
+.dg-msg { font-size: 13px; color: var(--text-sub); margin: 0; }
+.dg-link { background: none; border: 0; color: var(--text-sub); text-decoration: underline; font-size: 13px; padding: 6px; }
+.dg-lost { font-size: 13px; color: var(--text-sub); background: var(--input-bg); padding: 10px 12px; border-radius: 12px; line-height: 1.55; margin: 0; }
+.dg-lost.hidden { display: none; }
+.approve-btns { display: flex; gap: 8px; margin: 8px 0; }
+.approve-btns .btn { flex: 1; }
+.devices-list { display: flex; flex-direction: column; gap: 8px; }
+.dev-row { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "n b" "t b"; gap: 2px 10px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--input-bg); border: 1px solid var(--border); }
+.dev-row .dn { grid-area: n; font-weight: 700; font-size: 14px; }
+.dev-row .dt { grid-area: t; font-size: 12px; color: var(--text-sub); }
+.dev-row .btn { grid-area: b; }
