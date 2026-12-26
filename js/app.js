@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261226a";
+import { EMOTICONS } from "./emoticons.js?b=20261226c";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -11647,14 +11647,15 @@ async function deviceGate(phone, fresh) {
     return enterMain(phone); // 규칙이 없으면 예전처럼
   }
   const list = d.list || {}, revoked = d.revoked || {};
-  // 다른 기기에서 "로그아웃 시키기"를 당한 기기가 자동 로그인하려는 경우
+  // 다른 기기에서 "로그아웃 시키기"를 당한 기기가 자동 로그인하려는 경우 → 이번만 로그아웃 (표시는 지워서 다음엔 다시 로그인 가능)
   if (!fresh && revoked[DEV_ID]) {
+    await updateDoc(doc(db, "devices", phone), { [`revoked.${DEV_ID}`]: deleteField() }).catch(() => {});
     await signOut(auth);
     showWelcome();
     showLoginMsg("이 기기는 다른 기기에서 로그아웃됐어요. 다시 로그인해 주세요.");
     return;
   }
-  if (list[DEV_ID] && !revoked[DEV_ID]) {
+  if (list[DEV_ID]) { // 믿는 기기
     if (Date.now() - (list[DEV_ID].at || 0) > 86400000) trustThisDevice(phone).catch(() => {}); // 하루에 한 번 '마지막 사용' 갱신
     return enterMain(phone);
   }
@@ -11821,28 +11822,34 @@ function startDeviceWatch(phone) {
   return onSnapshot(doc(db, "devices", phone), (snap) => {
     const d = snap.exists() ? snap.data() : {};
     myDevices = d;
-    if ((d.revoked || {})[DEV_ID]) { // 다른 기기에서 이 기기를 로그아웃 시킴
-      toast("이 기기는 다른 기기에서 로그아웃됐어요");
-      setTimeout(() => signOut(auth), 800);
+    if ((d.revoked || {})[DEV_ID]) { // 다른 기기에서 이 기기를 로그아웃 시킴 → 이번만 (표시를 지우고 나감, 다시 로그인 가능)
+      toast("이 기기는 다른 기기에서 로그아웃됐어요. 다시 로그인하면 숫자 확인 후 들어올 수 있어요");
+      updateDoc(doc(db, "devices", phone), { [`revoked.${DEV_ID}`]: deleteField() }).catch(() => {}).finally(() => setTimeout(() => signOut(auth), 800));
     }
     if (!$("devices-modal").classList.contains("hidden")) renderDevices();
   }, () => {});
 }
 let myDevices = {};
 function renderDevices() {
-  const list = Object.entries(myDevices.list || {}).filter(([k]) => !(myDevices.revoked || {})[k]).sort((a2, b2) => (b2[1].at || 0) - (a2[1].at || 0));
+  // 목록 = 믿는 기기 + 아직 안 나간 '로그아웃 대기 중' 기기
+  const all = { ...(myDevices.list || {}) };
+  for (const k of Object.keys(myDevices.revoked || {})) if (!all[k]) all[k] = { name: "로그아웃 시킨 기기", at: myDevices.revoked[k] };
+  const list = Object.entries(all).sort((a2, b2) => (b2[1].at || 0) - (a2[1].at || 0));
   $("devices-list").replaceChildren(...(list.length ? list : [[DEV_ID, { name: devName(), at: Date.now() }]]).map(([k, v]) => {
     const row = el("div", "dev-row");
     const me2 = k === DEV_ID;
     row.append(el("span", "dn", (me2 ? "📍 " : "📱 ") + (v.name || "기기") + (me2 ? " (이 기기)" : "")), el("span", "dt", "마지막 사용 " + timeAgo(v.at || Date.now())));
     if (!me2) {
-      const b = el("button", "btn sm ghost", "로그아웃 시키기");
+      const kicked = !!(myDevices.revoked || {})[k];
+      const b = el("button", "btn sm ghost", kicked ? "로그아웃 대기 중" : "로그아웃 시키기");
       b.type = "button";
+      b.disabled = kicked;
       b.addEventListener("click", async () => {
-        if (!confirm(`'${v.name || "기기"}'를 로그아웃 시킬까요? 그 기기는 다시 로그인하려면 승인을 받아야 해요.`)) return;
+        if (!confirm(`'${v.name || "기기"}'를 로그아웃 시킬까요?\n그 기기에서 다시 로그인하려면 이 기기에 나오는 숫자를 입력해야 해요.`)) return;
         try {
+          // 믿는 기기 목록에서 빼고(다시 들어오려면 숫자 입력), 그 기기에 '나가' 표시
           await updateDoc(doc(db, "devices", myPhone), { [`list.${k}`]: deleteField(), [`revoked.${k}`]: Date.now() });
-          toast("로그아웃 시켰어요");
+          toast("로그아웃 시켰어요 (그 기기가 켜지는 순간 나가요)");
         } catch (err) { console.warn(err); toast("하지 못했어요"); }
       });
       row.append(b);
