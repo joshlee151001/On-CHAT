@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261225d";
+import { EMOTICONS } from "./emoticons.js?b=20261226a";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -11616,9 +11616,9 @@ $("perm-ask").addEventListener("click", async () => {
 
 /* ================= 🔐 새 기기 로그인 = 다른 기기에서 승인 =================
  * devices/{번호} = { list: { 기기번호: { name, at } }, revoked: { 기기번호: 시간 } }
- * loginReq/{id}  = { phone, code(4자리), dev, name, at, state: "wait" | "ok" | "no" }
- * - 비밀번호를 쳐서 로그인했는데, 이미 믿는 기기가 있고 이 기기는 처음이면 → 승인 화면
- * - 원래 쓰던 기기(온챗이 켜져 있으면 바로, 꺼져 있으면 알림)에서 숫자 확인 후 '허락'
+ * loginReq/{id}  = { phone, dev, name, at, state: "wait" | "ok" | "no", hash(숫자 지문), by(숫자를 만든 기기) }
+ * - 비밀번호를 쳐서 로그인했는데, 이미 믿는 기기가 있고 이 기기는 처음이면 → 숫자 입력 화면
+ * - 원래 쓰던 기기(온챗이 켜져 있으면 바로, 꺼져 있으면 알림)에 숫자 4자리가 나옴 → 새 기기에 그 숫자를 입력하면 들어감
  * - 원래 로그인돼 있던 기기, 새로 가입한 기기, 믿는 기기가 하나도 없을 때는 그냥 들어감
  * - 010-0000-0000(시험용)은 승인 없이
  * ⚠️ 앱이 하는 잠금이라, 코드를 고쳐서 우회하는 해커까지 막지는 못해요 (보통 사람이 남의 비밀번호로 들어오는 건 막음)
@@ -11665,40 +11665,44 @@ async function deviceGate(phone, fresh) {
   }
   return waitApproval(phone);
 }
-let gateStop = null, gateTimer = null, gateReq = "";
+let gateStop = null, gateTimer = null, gateReq = "", gateHash = "", gateTries = 0, gatePhone = "";
+// 숫자는 원래 기기만 알고, 서버엔 "숫자+요청번호"를 섞어 만든 지문(SHA-256)만 저장 → 새 기기는 미리 못 봄
+async function codeHash(code, id) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`onchat-login:${id}:${code}`));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 async function waitApproval(phone) {
-  const code = String(Math.floor(1000 + Math.random() * 9000));
-  $("dev-gate-code").textContent = code;
+  gatePhone = phone; gateHash = ""; gateTries = 0;
   $("dev-gate-name").textContent = devName();
-  $("dev-gate-msg").textContent = "기다리는 중...";
+  $("dev-gate-input").value = "";
+  $("dev-gate-msg").textContent = "원래 기기에 숫자가 나오길 기다리는 중... (온챗을 열어 주세요)";
   $("dev-gate-lost").classList.add("hidden");
   $("dev-gate").classList.remove("hidden");
   hideSplash();
   try {
-    const ref = await addDoc(collection(db, "loginReq"), { phone, code, dev: DEV_ID, name: devName(), at: Date.now(), state: "wait" });
+    const ref = await addDoc(collection(db, "loginReq"), { phone, dev: DEV_ID, name: devName(), at: Date.now(), state: "wait" });
     gateReq = ref.id;
     pushApi("/loginping", { name: devName() }).catch(() => {}); // 꺼져 있는 다른 기기에 알림
     gateStop = onSnapshot(ref, async (snap) => {
-      const s = snap.exists() ? snap.data().state : "gone";
-      if (s === "ok") {
-        const done = gateReq;
-        closeGate(false);
-        await trustThisDevice(phone).catch(() => {});
-        if (done) deleteDoc(doc(db, "loginReq", done)).catch(() => {}); // 다 쓴 요청은 지움
-        toast("🔐 허락받았어요! 환영해요");
-        enterMain(phone);
-      } else if (s === "no" || s === "gone") {
+      const r = snap.exists() ? snap.data() : null;
+      const s = r ? r.state : "gone";
+      if (r && r.hash && r.hash !== gateHash) {
+        gateHash = r.hash;
+        $("dev-gate-msg").textContent = "✅ 원래 기기에 숫자가 나왔어요. 그 숫자를 입력해 주세요";
+        setTimeout(() => $("dev-gate-input").focus(), 50);
+      }
+      if (s === "no" || s === "gone") {
         closeGate(true);
         await signOut(auth);
         showWelcome();
-        showLoginMsg(s === "no" ? "다른 기기에서 거절했어요. 내가 한 게 아니라면 비밀번호를 바꿔 주세요." : "로그인 요청이 없어졌어요. 다시 해 주세요.");
+        showLoginMsg(s === "no" ? "원래 기기에서 거절했어요. 내가 한 게 아니라면 비밀번호를 바꿔 주세요." : "로그인 요청이 없어졌어요. 다시 해 주세요.");
       }
     });
     gateTimer = setTimeout(async () => { // 5분 지나면 끝
       closeGate(true);
       await signOut(auth);
       showWelcome();
-      showLoginMsg("5분 안에 허락을 못 받았어요. 다시 로그인해 주세요.");
+      showLoginMsg("5분 안에 숫자를 입력하지 못했어요. 다시 로그인해 주세요.");
     }, 5 * 60000);
   } catch (err) {
     console.warn("승인 요청을 못 만듦 (규칙 확인)", err);
@@ -11706,12 +11710,45 @@ async function waitApproval(phone) {
     enterMain(phone); // 규칙이 아직 없으면 예전처럼 들어감
   }
 }
+// 새 기기: 숫자 입력 → 맞으면 들어감 (5번 틀리면 끝)
+$("dev-gate-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const code = $("dev-gate-input").value.replace(/\D/g, "");
+  if (code.length !== 4) return ($("dev-gate-msg").textContent = "숫자 4자리를 입력해 주세요");
+  if (!gateHash) return ($("dev-gate-msg").textContent = "아직 원래 기기에 숫자가 안 나왔어요. 원래 기기에서 온챗을 열어 주세요");
+  if ((await codeHash(code, gateReq)) !== gateHash) {
+    gateTries++;
+    $("dev-gate-input").value = "";
+    if (gateTries >= 5) {
+      closeGate(true);
+      await signOut(auth);
+      showWelcome();
+      showLoginMsg("숫자를 5번 틀렸어요. 처음부터 다시 로그인해 주세요.");
+      return;
+    }
+    $("dev-gate-msg").textContent = `❌ 숫자가 달라요 (${5 - gateTries}번 남음)`;
+    buzz([60, 40, 60]);
+    return;
+  }
+  const id = gateReq, phone = gatePhone;
+  try { await updateDoc(doc(db, "loginReq", id), { state: "ok" }); } catch (err) { /* 원래 기기 창만 안 닫힘 */ }
+  closeGate(false);
+  await trustThisDevice(phone).catch(() => {});
+  setTimeout(() => deleteDoc(doc(db, "loginReq", id)).catch(() => {}), 4000); // 원래 기기가 '들어왔어요'를 본 뒤 지움
+  toast("🔐 확인됐어요! 환영해요");
+  enterMain(phone);
+});
+$("dev-gate-input").addEventListener("input", () => {
+  const v = $("dev-gate-input").value.replace(/\D/g, "").slice(0, 4);
+  $("dev-gate-input").value = v;
+  if (v.length === 4) $("dev-gate-form").requestSubmit();
+});
 function closeGate(deleteReq) {
   if (gateStop) gateStop();
   gateStop = null;
   clearTimeout(gateTimer);
   if (deleteReq && gateReq) deleteDoc(doc(db, "loginReq", gateReq)).catch(() => {});
-  gateReq = "";
+  gateReq = ""; gateHash = "";
   $("dev-gate").classList.add("hidden");
 }
 $("dev-gate-cancel").addEventListener("click", async () => {
@@ -11721,8 +11758,9 @@ $("dev-gate-cancel").addEventListener("click", async () => {
 });
 $("dev-gate-lost-btn").addEventListener("click", () => $("dev-gate-lost").classList.toggle("hidden"));
 
-// ---------- 원래 쓰던 기기: 승인 요청 받기 ----------
+// ---------- 원래 쓰던 기기: 숫자 보여 주기 ----------
 const shownReq = new Set();
+let approveId = "", approveStop = null;
 function startLoginWatch(phone) {
   if (PANE || phone === TEST_PHONE) return () => {};
   return onSnapshot(query(collection(db, "loginReq"), where("phone", "==", phone)), (snap) => {
@@ -11734,26 +11772,48 @@ function startLoginWatch(phone) {
     }
   }, (err) => console.warn("승인 요청 감시 실패", err));
 }
-function showApprove(id, r) {
+async function showApprove(id, r) {
+  approveId = id;
   $("approve-name").textContent = r.name || "새 기기";
   $("approve-time").textContent = new Date(r.at || Date.now()).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
-  $("approve-code").textContent = r.code || "????";
-  $("approve-modal").dataset.id = id;
+  $("approve-status").textContent = "";
+  // 다른 기기가 이미 숫자를 만들었으면 그 기기에서 보라고 (숫자는 그 기기만 알아요)
+  if (r.hash && r.by && r.by !== DEV_ID) {
+    $("approve-code").textContent = "····";
+    $("approve-help").textContent = "다른 기기에 숫자가 나와 있어요. 그 기기에서 확인해 주세요.";
+  } else {
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    $("approve-code").textContent = code;
+    $("approve-help").textContent = "새 기기 화면에 이 숫자를 입력하면 들어와요. 내가 하는 게 맞을 때만 알려 주세요!";
+    try { await updateDoc(doc(db, "loginReq", id), { hash: await codeHash(code, id), by: DEV_ID }); }
+    catch (err) { console.warn(err); $("approve-status").textContent = "숫자를 보내지 못했어요 (요청 시간이 지났을 수 있어요)"; }
+  }
   openModal("approve-modal");
   buzz([120, 60, 120]);
   playDing();
+  // 새 기기가 숫자를 맞히면 이 창을 닫아 줌
+  if (approveStop) approveStop();
+  approveStop = onSnapshot(doc(db, "loginReq", id), (snap) => {
+    const s = snap.exists() ? snap.data().state : "gone";
+    if (s === "ok") { toast(`🔐 ${r.name || "새 기기"}가 들어왔어요`); closeApprove(); }
+    else if (s !== "wait") closeApprove();
+  }, () => {});
 }
-async function answerApprove(ok) {
-  const id = $("approve-modal").dataset.id;
+function closeApprove() {
+  if (approveStop) approveStop();
+  approveStop = null; approveId = "";
   closeModal("approve-modal");
+}
+$("approve-no").addEventListener("click", async () => {
+  const id = approveId;
+  closeApprove();
   if (!id) return;
   try {
-    await updateDoc(doc(db, "loginReq", id), { state: ok ? "ok" : "no" });
-    toast(ok ? "🔐 허락했어요" : "🚫 거절했어요. 내가 한 게 아니면 비밀번호를 바꿔 주세요");
-  } catch (err) { console.warn(err); toast("답하지 못했어요 (요청 시간이 지났을 수 있어요)"); }
-}
-$("approve-yes").addEventListener("click", () => answerApprove(true));
-$("approve-no").addEventListener("click", () => answerApprove(false));
+    await updateDoc(doc(db, "loginReq", id), { state: "no" });
+    toast("🚫 거절했어요. 내가 한 게 아니면 비밀번호를 바꿔 주세요");
+  } catch (err) { console.warn(err); toast("거절하지 못했어요 (요청 시간이 지났을 수 있어요)"); }
+});
+$("approve-ok").addEventListener("click", closeApprove);
 
 // ---------- 설정: 로그인한 기기 (다른 기기 로그아웃 시키기) ----------
 function startDeviceWatch(phone) {

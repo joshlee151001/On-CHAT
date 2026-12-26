@@ -1782,3 +1782,7 @@ body.gamechat #chess-exit { display: block; }
 .dev-row .dn { grid-area: n; font-weight: 700; font-size: 14px; }
 .dev-row .dt { grid-area: t; font-size: 12px; color: var(--text-sub); }
 .dev-row .btn { grid-area: b; }
+.dg-form { display: flex; gap: 8px; margin: 6px 0; }
+.dg-input { flex: 1; min-width: 0; font-size: 34px; font-weight: 900; letter-spacing: 14px; text-align: center; padding: 10px 0 10px 14px; border-radius: 16px; border: 2px solid var(--primary); background: var(--input-bg); color: var(--text); font-variant-numeric: tabular-nums; }
+.dg-input:focus { outline: none; box-shadow: 0 0 0 4px var(--primary-soft); }
+.dg-form .btn { padding: 0 18px; }

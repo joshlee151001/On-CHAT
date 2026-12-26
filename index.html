@@ -11,10 +11,10 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261225d">
+  <link rel="stylesheet" href="css/style.css?b=20261226a">
   <!-- 빨리 열리게: 필요한 프로그램 파일을 한꺼번에 미리 받기 -->
-  <link rel="modulepreload" href="js/app.js?b=20261225d">
-  <link rel="modulepreload" href="js/emoticons.js?b=20261225d">
+  <link rel="modulepreload" href="js/app.js?b=20261226a">
+  <link rel="modulepreload" href="js/emoticons.js?b=20261226a">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
@@ -821,9 +821,12 @@
     <div id="dev-gate" class="dev-gate hidden">
       <div class="dg-box">
         <div class="dg-ic">🔐</div>
-        <h2>원래 쓰던 기기에서 허락해 주세요</h2>
-        <p class="dg-sub">이 기기(<b id="dev-gate-name"></b>)는 처음이에요.<br>원래 쓰던 폰이나 컴퓨터의 온챗에 알림이 가요.<br>아래 숫자가 같은지 확인하고 <b>허락</b>을 눌러 주세요.</p>
-        <div id="dev-gate-code" class="dg-code">0000</div>
+        <h2>숫자를 입력해 주세요</h2>
+        <p class="dg-sub">이 기기(<b id="dev-gate-name"></b>)는 처음이에요.<br>원래 쓰던 폰이나 컴퓨터의 온챗에 <b>숫자 4자리</b>가 나와요.<br>그 숫자를 여기에 입력해 주세요.</p>
+        <form id="dev-gate-form" class="dg-form" autocomplete="off">
+          <input id="dev-gate-input" class="dg-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="····" autocomplete="one-time-code" aria-label="숫자 4자리">
+          <button class="btn" type="submit">확인</button>
+        </form>
         <p id="dev-gate-msg" class="dg-msg"></p>
         <button id="dev-gate-cancel" class="btn ghost" type="button">취소하고 나가기</button>
         <button id="dev-gate-lost-btn" class="dg-link" type="button">원래 기기를 잃어버렸어요</button>
@@ -834,13 +837,14 @@
       <div class="sheet">
         <div class="sheet-head"><h3>🔐 새 기기 로그인 요청</h3><button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
         <p class="oc-help"><b id="approve-name"></b>에서 <span id="approve-time"></span>에 내 계정으로 로그인하려고 해요.</p>
-        <p class="oc-help">그 기기 화면의 숫자가 이것과 같나요?</p>
         <div id="approve-code" class="dg-code">0000</div>
+        <p id="approve-help" class="oc-help"></p>
+        <p id="approve-status" class="dg-msg"></p>
         <div class="approve-btns">
-          <button id="approve-no" class="btn ghost" type="button">🚫 거절</button>
-          <button id="approve-yes" class="btn" type="button">✅ 허락</button>
+          <button id="approve-no" class="btn ghost" type="button">🚫 내가 아니에요</button>
+          <button id="approve-ok" class="btn" type="button">알겠어요</button>
         </div>
-        <p class="oc-help">내가 한 게 아니라면 거절하고 비밀번호를 바꿔 주세요.</p>
+        <p class="oc-help">내가 한 게 아니라면 '내가 아니에요'를 누르고 비밀번호를 바꿔 주세요.</p>
       </div>
     </div>
     <div id="devices-modal" class="overlay hidden">
@@ -1337,6 +1341,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261225d"></script>
+  <script type="module" src="js/app.js?b=20261226a"></script>
 </body>
 </html>
