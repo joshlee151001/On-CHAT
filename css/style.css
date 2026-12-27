@@ -1786,3 +1786,40 @@ body.gamechat #chess-exit { display: block; }
 .dg-input { flex: 1; min-width: 0; font-size: 34px; font-weight: 900; letter-spacing: 14px; text-align: center; padding: 10px 0 10px 14px; border-radius: 16px; border: 2px solid var(--primary); background: var(--input-bg); color: var(--text); font-variant-numeric: tabular-nums; }
 .dg-input:focus { outline: none; box-shadow: 0 0 0 4px var(--primary-soft); }
 .dg-form .btn { padding: 0 18px; }
+
+/* ===== 🎬 동영상 보내기 창 ===== */
+.video-status { display: flex; align-items: center; gap: 10px; width: max-content; max-width: 94vw; white-space: normal; }
+.video-status.hidden { display: none; }
+.video-status button { border: 0; border-radius: 12px; padding: 5px 10px; background: rgba(255,255,255,.22); color: #fff; font-size: 12.5px; font-weight: 700; flex-shrink: 0; }
+.video-status button.hidden { display: none; }
+.video-pick { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.video-pick img { width: 84px; height: 84px; object-fit: cover; border-radius: 12px; background: #000; }
+.video-pick img.hidden { display: none; }
+.video-pick-info { font-weight: 700; font-size: 14.5px; }
+.video-pick-cut { font-size: 13px; color: var(--primary-dark); margin-top: 4px; }
+.video-q { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 8px; }
+.video-q:empty { display: none; }
+.vq { border: 2px solid var(--border); background: var(--input-bg); color: var(--text); border-radius: 14px; padding: 10px 12px; text-align: left; display: flex; flex-direction: column; gap: 2px; }
+.vq b { font-size: 14px; } .vq span { font-size: 12px; color: var(--text-sub); }
+.vq.on { border-color: var(--primary); background: var(--primary-soft); }
+.vq:disabled { opacity: .5; }
+.video-quota { font-size: 13px; margin: 8px 0; color: var(--text-sub); }
+.video-quota.over { color: var(--danger); font-weight: 700; }
+.video-del { font-size: 13px; line-height: 1.5; background: var(--input-bg); border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; margin-bottom: 12px; }
+#video-send { width: 100%; }
+.video-note { color: #ddd; font-size: 11.5px; padding: 5px 6px 3px; }
+.viewer-save { position: absolute; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 11px 20px; background: rgba(255,255,255,.18); backdrop-filter: blur(8px); color: #fff; font-size: 14.5px; font-weight: 700; }
+.viewer-save:disabled { opacity: .7; }
+.video-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.video-save { border: 0; border-radius: 10px; padding: 4px 9px; margin: 3px 2px 1px; background: rgba(255,255,255,.18); color: #fff; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+.video-save:disabled { opacity: .7; }
+.video-foot { flex-wrap: wrap; }
+.video-btns { display: flex; margin-left: auto; }
+.vbig { position: fixed; inset: 0; z-index: 92; background: #000; display: flex; align-items: center; justify-content: center; }
+.vbig.hidden { display: none; }
+.vbig video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.vbig-btn { position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 12px; height: 40px; border: 0; border-radius: 999px; padding: 0 16px; background: rgba(60,60,60,.7); color: #fff; font-size: 14px; font-weight: 700; }
+.vbig-btn.x { left: auto; right: 12px; width: 40px; padding: 9px; }
+.vbig-btn.x svg { width: 22px; height: 22px; display: block; }
+.viewer-full { position: absolute; top: 12px; left: 12px; width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(255,255,255,.18); color: #fff; font-size: 19px; }
+.viewer-full.hidden { display: none; }

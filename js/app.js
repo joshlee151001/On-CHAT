@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261226c";
+import { EMOTICONS } from "./emoticons.js?b=20261227b";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -7186,6 +7186,8 @@ $("msg-list").addEventListener("scroll", () => {
 
 function closeRoom() {
   if (currentRoom) clearTyping(currentRoom.id);
+  closeVideoBig();
+  videoStopAll(); // 보던 동영상 소리가 방을 나가도 계속 나지 않게
   if (rec) stopVoice(true);       // 녹음 중이면 취소
   stopVoicePlay();
   $("sched-bar").classList.add("hidden");
@@ -7422,9 +7424,109 @@ function linkify(text) {
 
 function openViewer(src) {
   $("viewer-img").src = src;
+  $("viewer-save").textContent = "📥 사진 저장";
   $("viewer").classList.remove("hidden");
 }
-$("viewer").addEventListener("click", () => $("viewer").classList.add("hidden"));
+$("viewer-save").addEventListener("click", (e) => {
+  e.stopPropagation();
+  saveMedia($("viewer-img").src, "onchat-" + Date.now(), $("viewer-save"));
+});
+
+/* ================= 📥 사진·동영상을 폰에 저장 =================
+ * 아이폰: 공유 창이 떠요 → "이미지 저장" / "비디오 저장" 을 누르면 사진 앱에 들어가요 (웹앱은 사진 앱에 바로 못 넣음)
+ * 갤럭시·컴퓨터: 파일로 내려받아요 → 갤러리(다운로드 앨범) / 다운로드 폴더
+ * 동영상은 먼저 내려받아야 해서, 받는 동안 공유 허락 시간이 지나면 버튼이 "한 번 더 누르기"로 바뀌어요
+ */
+const savedFiles = new Map(); // 주소 → 받아 둔 파일
+async function saveMedia(src, name, btn) {
+  if (!src) return;
+  const label = btn ? btn.textContent : "";
+  const setBtn = (t, off) => { if (btn) { btn.textContent = t; btn.disabled = !!off; } };
+  try {
+    let file = savedFiles.get(src);
+    if (!file) {
+      setBtn("⏳ 받는 중...", true);
+      const res = await fetch(src);
+      if (!res.ok) throw new Error(res.status === 404 ? "보관 기간이 지나서 삭제된 파일이에요" : "받지 못했어요");
+      const blob = await res.blob();
+      const type = (blob.type || "image/jpeg").split(";")[0];
+      const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/x-m4v": "m4v", "video/3gpp": "3gp" }[type] || "bin";
+      file = new File([blob], `${name}.${ext}`, { type });
+      if (savedFiles.size >= 3) savedFiles.delete(savedFiles.keys().next().value); // 메모리 아끼기
+      savedFiles.set(src, file);
+    }
+    if (isIOS() && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        setBtn(label);
+        toast(file.type.startsWith("video") ? "공유 창에서 '비디오 저장'을 누르면 사진 앱에 저장돼요" : "공유 창에서 '이미지 저장'을 누르면 사진 앱에 저장돼요");
+      } catch (err) {
+        if (err && err.name === "AbortError") return setBtn(label); // 창을 그냥 닫음
+        setBtn("📥 준비됐어요! 한 번 더 누르기"); // 받는 데 오래 걸려서 허락 시간이 지남 → 다시 누르면 바로 뜸
+      }
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const a2 = el("a");
+    a2.href = url; a2.download = file.name;
+    document.body.appendChild(a2);
+    a2.click();
+    a2.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    setBtn(label);
+    toast(/android/i.test(navigator.userAgent) ? "📥 저장했어요. 갤러리의 '다운로드' 앨범에서 볼 수 있어요" : "📥 다운로드 폴더에 저장했어요");
+  } catch (err) {
+    console.warn(err);
+    setBtn(label);
+    toast("📥 " + ((err && err.message) || "저장하지 못했어요"));
+  }
+}
+$("viewer").addEventListener("click", () => { $("viewer").classList.add("hidden"); exitFull(); });
+// ⛶ 화면 꽉 채우기 (주소창·작업 표시줄까지 숨김). 아이폰은 이 기능이 없어서 버튼을 숨기고, 앱 화면 안에서 꽉 차게만
+const canFull = !!document.fullscreenEnabled;
+function exitFull() { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
+function toggleFull(node) {
+  if (document.fullscreenElement) exitFull();
+  else if (canFull) node.requestFullscreen().catch(() => {});
+}
+$("viewer-full").classList.toggle("hidden", !canFull);
+$("viewer-full").addEventListener("click", (e) => { e.stopPropagation(); toggleFull($("viewer")); });
+
+// 동영상 크게 보기: 보던 곳부터 이어서 틀고, 닫으면 말풍선도 그 자리로
+let bigFrom = null, bigAt = 0;
+function openVideoBig(v, src, at) {
+  if (!src) return;
+  const b = $("vbig-video");
+  const t = v.currentTime || 0;
+  v.pause();
+  bigFrom = v; bigAt = at;
+  b.poster = v.poster || "";
+  b.src = src;
+  b.onloadedmetadata = () => { if (t > 0 && t < b.duration - 0.3) b.currentTime = t; };
+  $("vbig-save").textContent = "📥 저장";
+  $("vbig").classList.remove("hidden");
+  if (canFull) $("vbig").requestFullscreen().catch(() => {});
+  b.play().catch(() => {}); // 막히면 ▶ 를 누르면 돼요
+}
+function closeVideoBig() {
+  if ($("vbig").classList.contains("hidden")) return;
+  const b = $("vbig-video");
+  const t = b.currentTime;
+  b.pause();
+  $("vbig").classList.add("hidden");
+  exitFull();
+  if (bigFrom && bigFrom.readyState > 0 && t > 0 && !b.ended) { try { bigFrom.currentTime = t; } catch (e) { /* 괜찮음 */ } }
+  b.onloadedmetadata = null;
+  b.removeAttribute("src");
+  b.load();
+  bigFrom = null;
+}
+$("vbig-close").addEventListener("click", closeVideoBig);
+$("vbig-save").addEventListener("click", () => saveMedia($("vbig-video").currentSrc, "onchat-" + bigAt, $("vbig-save")));
+$("vbig-video").addEventListener("error", () => { if ($("vbig-video").getAttribute("src")) toast("동영상을 재생하지 못했어요. 인터넷을 확인해 주세요"); });
+// 꽉 찬 화면에서 뒤로 가기나 ESC 로 나오면 크게 보기도 같이 닫음
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) closeVideoBig(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeVideoBig(); $("viewer").classList.add("hidden"); } });
 
 function renderLoadMore() {
   const box = $("msg-list");
@@ -8028,7 +8130,9 @@ function openMessageMenu(m) {
   const isVoice = m.type === "voice";
   $("msg-menu-preview").textContent = isImage ? "사진" : isEmo ? "이모티콘" : isVoice ? "🎤 음성 메시지" : m.text;
   $("mm-copy").classList.toggle("hidden", isImage || isEmo || isVoice);
-  $("mm-save").classList.toggle("hidden", !isImage || !safeImage(m.image));
+  const vsrc = m.type === "video" && !m.deleted && /^https:\/\/onchat\.joshlee151001\.workers\.dev\/v\//.test(m.video || "") && (m.clientAt || 0) + VIDEO_KEEP > Date.now();
+  $("mm-save").classList.toggle("hidden", !(vsrc || (isImage && safeImage(m.image))));
+  $("mm-save").textContent = vsrc ? "📥 동영상 저장" : "📥 사진 저장";
   $("mm-unsend").classList.toggle("hidden", !(mine && Date.now() - m.clientAt < UNSEND_LIMIT));
   $("mm-report").classList.toggle("hidden", mine || !!m.deleted || m.type === "system" || !m.sender);
   renderMenuReacts(m);
@@ -8206,15 +8310,11 @@ $("mm-copy").addEventListener("click", async () => {
 
 $("mm-save").addEventListener("click", () => {
   if (!menuMsg) return;
-  const a = el("a");
-  const src = safeImage(menuMsg.image);
+  const src = menuMsg.type === "video" ? menuMsg.video : safeImage(menuMsg.image);
   if (!src) return;
-  a.href = src;
-  a.download = `onchat-${menuMsg.clientAt}.jpg`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
   closeModal("msg-menu");
+  if (menuMsg.type === "video") toast("📥 동영상 받는 중...");
+  saveMedia(src, `onchat-${menuMsg.clientAt}`, null);
 });
 
 // 모두에게서 삭제: 내용을 지우고 "삭제된 메시지입니다."로 표시
@@ -11043,12 +11143,21 @@ $("chess-resign").addEventListener("click", async () => {
 });
 $("chess-modal").querySelector("[data-close]").addEventListener("click", chClose);
 
-/* ================= 🎬 동영상 보내기 (20초까지, 7일 보관) =================
+/* ================= 🎬 동영상 보내기 (3분까지, 7일 보관) =================
  * 영상 파일은 알림 서버(Cloudflare KV)에 올리고, 메시지에는 주소와 작은 미리보기 사진만 넣어요.
- * 크면 폰에서 720p 로 줄여서 올려요 (최대 20초 걸림).
+ * 고르면 #video-modal: 20초까지는 화질 고르기(원본 포함), 20초가 넘으면 480p 로 자동 압축.
+ * 압축: ① js/video-tool.js(WebCodecs, 빠름) ② 안 되면 videoShrink(틀면서 다시 녹화, 영상 길이만큼 걸림)
+ * 한 사람 하루 60MB·15개 (서버가 셈, POST /vquota). 7일 뒤 서버가 스스로 지움
  */
-const VIDEO_SEC = 20;
-const VIDEO_RAW_MAX = 15 * 1024 * 1024; // 이보다 작으면 그대로 올림
+const VIDEO_SHORT = 20;   // 이 길이까지는 화질을 고를 수 있음
+const VIDEO_SEC = 180;    // 최대 길이 (firestore.rules 의 dur <= 181 과 같이 바꾸기)
+const VIDEO_MAX = 20 * 1024 * 1024;
+const VIDEO_KEEP = 7 * 86400000;
+const VIDEO_Q = {
+  high: { name: "고화질", sub: "1080p", edge: 1080, vbps: 4500000 },
+  mid: { name: "보통", sub: "720p", edge: 720, vbps: 2000000 },
+  low: { name: "작게", sub: "480p", edge: 480, vbps: 900000 },
+};
 let videoBusy = false;
 function videoProbe(url) {
   // 아이폰은 영상 정보를 잘 안 불러와서: load() + 소리 끈 채로 살짝 재생해서 깨우고, 6초 넘으면 포기
@@ -11069,6 +11178,9 @@ function videoProbe(url) {
 async function videoPoster(v) {
   try {
     await new Promise((res) => { v.onseeked = res; v.currentTime = Math.min(0.5, (v.duration || 1) / 3); setTimeout(res, 1500); });
+    // 그 장면이 진짜로 준비될 때까지 잠깐 더 기다림 (안 그러면 미리보기가 까맣게 나올 때가 있음)
+    for (let k = 0; k < 15 && v.readyState < 2; k++) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => (v.requestVideoFrameCallback ? (v.requestVideoFrameCallback(() => r()), setTimeout(r, 300)) : setTimeout(r, 60)));
     const w = 320, h = Math.round((320 * (v.videoHeight || 180)) / (v.videoWidth || 320));
     const c = document.createElement("canvas");
     c.width = w; c.height = Math.min(h, 568);
@@ -11078,18 +11190,19 @@ async function videoPoster(v) {
   return "";
 }
 // 큰 영상을 줄이기: 캔버스에 그리면서 다시 녹화 (소리도 같이)
-async function videoShrink(url, maxSec, onPct) {
+async function videoShrink(url, maxSec, q, job, onPct) {
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error("이 폰은 영상 줄이기를 못 해요");
   const v = document.createElement("video");
   v.src = url; v.playsInline = true; v.muted = false; v.crossOrigin = "anonymous";
   await new Promise((r, j) => { v.onloadedmetadata = r; v.onerror = () => j(new Error("영상을 못 읽었어요")); });
-  const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+  const scale = Math.min(1, q.edge / Math.min(v.videoWidth, v.videoHeight));
   const c = document.createElement("canvas");
   c.width = Math.round((v.videoWidth * scale) / 2) * 2; c.height = Math.round((v.videoHeight * scale) / 2) * 2;
   const g = c.getContext("2d");
   const stream = c.captureStream(30);
+  let ac = null;
   try {
-    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac = new (window.AudioContext || window.webkitAudioContext)();
     const src = ac.createMediaElementSource(v);
     const dest = ac.createMediaStreamDestination();
     src.connect(dest);
@@ -11097,27 +11210,70 @@ async function videoShrink(url, maxSec, onPct) {
   } catch (e) { /* 소리 없이 */ }
   const types = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
   const mime = types.find((t) => MediaRecorder.isTypeSupported(t)) || "";
-  const rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 2000000, audioBitsPerSecond: 96000 });
+  const rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: q.vbps, audioBitsPerSecond: 96000 });
   const chunks = [];
   rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
   const done = new Promise((r) => { rec.onstop = r; });
   const end = Math.min(v.duration || maxSec, maxSec);
-  let raf = 0;
+  let raf = 0, stuck = 0, lastT = -1, fail = null;
+  const stop = (err) => { fail = fail || err || null; v.pause(); if (rec.state !== "inactive") rec.stop(); };
+  job.cancel = () => stop(new Error("취소했어요"));
   const draw = () => {
     g.drawImage(v, 0, 0, c.width, c.height);
     onPct(Math.min(99, Math.round((v.currentTime / end) * 100)));
-    if (v.currentTime >= end || v.ended) { v.pause(); if (rec.state !== "inactive") rec.stop(); return; }
+    if (v.currentTime >= end || v.ended) return stop();
     raf = requestAnimationFrame(draw);
   };
-  rec.start(500);
-  await v.play();
-  draw();
-  await done;
-  cancelAnimationFrame(raf);
-  stream.getTracks().forEach((t) => t.stop());
-  return new Blob(chunks, { type: (mime || "video/webm").split(";")[0] });
+  // 10초 동안 영상이 안 움직이면(화면을 껐거나 멈춤) 끝없이 기다리지 않고 그만둠
+  const watch = setInterval(() => {
+    if (v.currentTime !== lastT) { lastT = v.currentTime; stuck = 0; } else if (++stuck >= 10) stop(new Error("압축이 멈췄어요. 화면을 켜 둔 채로 다시 해 보세요"));
+  }, 1000);
+  try {
+    rec.start(500);
+    await v.play();
+    draw();
+    await done;
+  } finally {
+    clearInterval(watch);
+    cancelAnimationFrame(raf);
+    stream.getTracks().forEach((t) => t.stop());
+    if (ac) ac.close().catch(() => {});
+  }
+  if (fail) throw fail;
+  return { blob: new Blob(chunks, { type: (mime || "video/webm").split(";")[0] }), width: c.width, height: c.height };
 }
-async function videoUpload(blob, onPct) {
+// 압축하기: 빠른 방법 먼저, 안 되면 느린 방법
+async function videoCompress(file, url, sec, q, job, onText) {
+  const max = Math.min(sec, VIDEO_SEC);
+  // 20MB 안에 들어가게 화질을 길이에 맞춤 (소리 몫 200kbps 를 빼고)
+  const fit = Math.floor((18 * 1024 * 1024 * 8) / Math.max(1, max)) - 200000;
+  let vbps = Math.min(q.vbps, fit);
+  try {
+    const tool = await import("./video-tool.js?b=20261227b");
+    const t0 = Date.now();
+    for (let k = 0; k < 2; k++) {
+      const opt = { maxSec: max, edge: q.edge, vbps, onStart: (c) => { job.cancel = c; },
+        onPct: (p) => { const el2 = (Date.now() - t0) / 1000; onText(`🎬 압축하는 중 ${p}%` + (k === 0 && p >= 8 && el2 > 3 ? ` · 약 ${Math.max(1, Math.round((el2 * (100 - p)) / p))}초 남음` : "")); } };
+      let r;
+      try { r = await tool.compress(file, opt); }
+      catch (err) { // 빠른 칩(하드웨어)으로 안 되는 기기는 보통 방식으로 한 번 더
+        if (job.stopped) throw err;
+        console.warn("하드웨어 압축 실패 → 보통 방식", err);
+        r = await tool.compress(file, { ...opt, soft: true });
+      }
+      if (job.stopped) throw new Error("취소했어요");
+      if (r.blob.size <= VIDEO_MAX) return r;
+      vbps = Math.floor(vbps * 0.65); // 생각보다 크게 나오면 한 번 더 작게
+    }
+    throw new Error("20MB 안으로 못 줄였어요");
+  } catch (err) {
+    if (job.stopped) throw new Error("취소했어요");
+    console.warn("빠른 압축 실패 → 틀면서 압축", err);
+  }
+  job.cancel = null;
+  return videoShrink(url, max, { ...q, vbps: Math.min(q.vbps, fit) }, job, (p) => onText(`🎬 압축하는 중 ${p}% (이 기기는 영상 길이만큼 걸려요)`));
+}
+async function videoUpload(blob, job, onPct) {
   const token = await auth.currentUser.getIdToken();
   return new Promise((res, rej) => {
     try {
@@ -11128,9 +11284,12 @@ async function videoUpload(blob, onPct) {
       x.upload.onprogress = (e) => { if (e.lengthComputable) onPct(Math.round((e.loaded / e.total) * 100)); };
       x.onload = () => {
         if (x.status >= 200 && x.status < 300) { try { res(JSON.parse(x.responseText)); } catch (e) { rej(new Error("서버 답이 이상해요")); } }
+        else if (x.status === 429 || x.status === 507 || x.status === 413) rej(new Error(String(x.responseText).slice(0, 120))); // 용량 안내는 그대로
         else rej(new Error(`올리지 못했어요 (${x.status}) ${String(x.responseText || "").slice(0, 120)}`));
       };
       x.onerror = () => rej(new Error("인터넷 연결을 확인해 주세요"));
+      x.onabort = () => rej(new Error("취소했어요"));
+      job.cancel = () => x.abort();
       x.send(blob);
     } catch (e) { rej(e); }
   });
@@ -11138,68 +11297,202 @@ async function videoUpload(blob, onPct) {
 function videoStatus(text) {
   const s = $("video-status");
   if (!text) { s.classList.add("hidden"); return; }
-  s.textContent = text;
+  $("video-status-text").textContent = text;
   s.classList.remove("hidden");
 }
 $("menu-video").addEventListener("click", () => {
   if (!currentRoom) return;
   if (banActive(myBan)) return toast("정지된 계정은 보낼 수 없어요");
   closeModal("room-menu");
+  if (videoBusy) return toast("🎬 다른 동영상을 보내는 중이에요. 끝나면 다시 해 주세요");
   $("video-input").value = "";
   $("video-input").click();
 });
+const fmtMB = (b) => (b < 1048576 ? Math.max(1, Math.round(b / 1024)) + "KB" : (b / 1048576).toFixed(1) + "MB");
+let videoPick = null; // { file, url, room, sec(보낼 길이), long, poster, w, h, q, left }
+let videoJob = null;
+function videoPickClear() {
+  if (videoPick) URL.revokeObjectURL(videoPick.url);
+  videoPick = null;
+}
 $("video-input").addEventListener("change", async () => {
   const file = $("video-input").files && $("video-input").files[0];
   const room = currentRoom;
   if (!file || !room || videoBusy) return;
-  videoBusy = true;
+  videoPickClear();
   const url = URL.createObjectURL(file);
+  $("video-status-cancel").classList.add("hidden");
+  videoStatus("🎬 영상 읽는 중...");
   try {
     const v = await videoProbe(url);
-    const dur = v.duration || 0;
-    const poster = await videoPoster(v);
-    let blob = file;
-    const okType = /^video\/(mp4|quicktime|webm|x-m4v|3gpp)$/.test(file.type || "video/mp4");
-    if (dur > VIDEO_SEC + 0.5 || file.size > VIDEO_RAW_MAX || !okType) {
-      if (dur > VIDEO_SEC + 0.5 && !confirm(`동영상은 ${VIDEO_SEC}초까지 보낼 수 있어요.\n앞 ${VIDEO_SEC}초만 잘라서 보낼까요?`)) throw new Error("");
-      videoStatus("🎬 영상 줄이는 중... (화면을 그대로 두세요)");
-      try {
-        blob = await videoShrink(url, VIDEO_SEC, (p) => videoStatus(`🎬 영상 줄이는 중 ${p}%`));
-        if (!blob || blob.size < 1000) throw new Error("줄인 영상이 비어 있어요");
-      } catch (err) {
-        // 줄이기를 못 하는 폰: 20초 안이고 20MB 아래면 그대로 보냄
-        console.warn("줄이기 실패", err);
-        if (dur <= VIDEO_SEC + 0.5 && file.size <= 20 * 1024 * 1024 && okType) blob = file;
-        else throw new Error(`이 폰에선 영상을 줄일 수 없어요. ${VIDEO_SEC}초 안, 20MB 아래 영상으로 보내 주세요 (${err.message || ""})`);
-      }
+    let dur = v.duration;
+    if (!Number.isFinite(dur)) { // 길이가 안 적힌 영상: 끝으로 보내서 알아냄
+      await new Promise((r) => { v.ontimeupdate = () => { v.ontimeupdate = null; r(); }; v.currentTime = 1e7; setTimeout(r, 3000); });
+      dur = Number.isFinite(v.duration) ? v.duration : v.currentTime || VIDEO_SEC;
     }
-    if (blob.size > 20 * 1024 * 1024) throw new Error("영상이 너무 커요 (20MB까지)");
-    videoStatus("⬆️ 올리는 중 0%");
-    const up = await videoUpload(blob, (p) => videoStatus(`⬆️ 올리는 중 ${p}%`));
-    const item = { type: "video", text: "🎬 동영상", video: up.url, poster, dur: Math.min(VIDEO_SEC, Math.round(dur * 10) / 10), w: v.videoWidth || 0, h: v.videoHeight || 0 };
-    const reply = takeReply();
-    if (reply) item.reply = reply;
-    await sendItems([item], "🎬 동영상", null, room);
+    const poster = await videoPoster(v);
+    const vw = v.videoWidth || 0, vh = v.videoHeight || 0;
+    try { v.removeAttribute("src"); v.load(); } catch (e) { /* 읽기용 영상은 놓아줌 (메모리) */ }
+    const okType = /^video\/(mp4|quicktime|webm|x-m4v|3gpp)$/.test(file.type);
+    const long = dur > VIDEO_SHORT + 0.5;
+    videoPick = { file, url, room, dur, sec: Math.min(dur, VIDEO_SEC), long, poster, w: vw, h: vh, canRaw: okType && file.size <= VIDEO_MAX, q: long ? "low" : "mid", left: null, leftN: null };
+    // 이미 충분히 작은 mp4 는 압축할 필요가 없어요 → 바로 올려서 훨씬 빠름
+    const small = videoPick.canRaw && file.type === "video/mp4" && dur <= VIDEO_SEC + 0.5 && file.size <= Math.max(6 * 1048576, videoSizeOf("low") * 1.3);
+    if (small) { videoPick.q = "raw"; videoPick.small = true; }
     videoStatus("");
+    renderVideoPick();
+    openModal("video-modal");
+    const me0 = videoPick;
+    const res = await pushApi("/vquota", {}).catch(() => null);
+    const u = res && res.ok ? await res.json().catch(() => null) : null;
+    if (u && videoPick === me0) { videoPick.left = u.left; videoPick.leftN = u.maxCount - u.count; videoPick.max = u.max; renderVideoPick(); }
+    else if (videoPick === me0) $("video-quota").textContent = "📦 동영상은 한 사람이 하루 60MB, 15개까지 보낼 수 있어요"; // 남은 용량을 못 물어봤을 때
   } catch (err) {
     videoStatus("");
-    if (err && err.message) toast("🎬 " + err.message);
     console.warn(err);
+    if (!videoPick) URL.revokeObjectURL(url);
+    toast("🎬 " + (err.message || "영상을 읽지 못했어요"));
+  }
+});
+function videoSizeOf(key) {
+  const p = videoPick;
+  if (key === "raw") return p.file.size;
+  const guess = ((Math.min(VIDEO_Q[key].vbps, Math.floor((18 * 1024 * 1024 * 8) / Math.max(1, p.sec)) - 200000) + 130000) * p.sec) / 8;
+  return Math.min(guess, VIDEO_MAX);
+}
+function renderVideoPick() {
+  const p = videoPick;
+  if (!p) return;
+  const pic = $("video-pick-pic");
+  pic.classList.toggle("hidden", !p.poster);
+  if (p.poster) pic.src = p.poster;
+  $("video-pick-info").textContent = `길이 ${fmtDur(p.dur)} · 원본 ${fmtMB(p.file.size)}`;
+  $("video-pick-cut").textContent = p.dur > VIDEO_SEC + 0.5 ? `✂️ 3분까지 보낼 수 있어서 앞 3분만 보내요` : "";
+  // 20초까지: 화질 고르기 / 넘으면: 자동 압축
+  const keys = p.long ? [] : ["raw", "high", "mid", "low"];
+  $("video-q-title").textContent = p.long && p.small ? `⚡ 이미 작은 영상이라 압축 없이 바로 보내요 (${fmtMB(p.file.size)})` : p.long ? `🗜️ 20초가 넘어서 자동으로 압축해서 보내요 (480p, 약 ${fmtMB(videoSizeOf("low"))})` : "화질 고르기";
+  $("video-q-list").replaceChildren(...keys.map((k) => {
+    const b = el("button", "vq" + (p.q === k ? " on" : ""));
+    b.type = "button";
+    b.disabled = k === "raw" && !p.canRaw;
+    b.append(el("b", "", k === "raw" ? "원본 그대로" : `${VIDEO_Q[k].name} (${VIDEO_Q[k].sub})`),
+      el("span", "", b.disabled ? "20MB가 넘어서 못 보내요" : k === "raw" ? `${fmtMB(p.file.size)} · 압축 안 함` : `약 ${fmtMB(videoSizeOf(k))}`));
+    b.addEventListener("click", () => { p.q = k; renderVideoPick(); });
+    return b;
+  }));
+  $("video-raw-tip").classList.toggle("hidden", p.q !== "raw" || !!p.small);
+  const need = videoSizeOf(p.q);
+  const noRoom = p.left !== null && (p.leftN <= 0 || need > p.left);
+  $("video-quota").textContent = p.left === null ? "📦 하루 60MB, 15개까지 보낼 수 있어요" : `📦 오늘 남은 용량 ${fmtMB(p.left)} / ${Math.round(p.max / 1048576)}MB · ${Math.max(0, p.leftN)}개 더 보낼 수 있어요`;
+  $("video-quota").classList.toggle("over", noRoom);
+  const send = $("video-send");
+  // 예상 크기라서, 정말 하나도 못 보낼 때만 막고 나머지는 압축한 뒤 다시 확인
+  send.disabled = p.left !== null && (p.leftN <= 0 || p.left < 200000 || (p.q === "raw" && need > p.left));
+  send.textContent = send.disabled ? "오늘 용량을 다 썼어요" : "보내기";
+  if (p.q === "raw" && send.disabled && p.leftN > 0 && p.left >= 200000) send.textContent = "용량이 모자라요 (화질을 낮춰 주세요)";
+}
+$("video-modal").querySelector("[data-close]").addEventListener("click", videoPickClear);
+$("video-status-cancel").addEventListener("click", () => {
+  if (!videoJob) return;
+  videoJob.stopped = true;
+  if (videoJob.cancel) Promise.resolve(videoJob.cancel()).catch(() => {});
+});
+$("video-send").addEventListener("click", async () => {
+  const p = videoPick;
+  if (!p || videoBusy) return;
+  videoBusy = true;
+  videoPick = null;
+  const job = (videoJob = { stopped: false, cancel: null });
+  const reply = currentRoom && currentRoom.id === p.room.id ? takeReply() : null;
+  closeModal("video-modal");
+  $("video-status-cancel").classList.remove("hidden");
+  let lock = null;
+  try { lock = await navigator.wakeLock.request("screen"); } catch (e) { /* 화면 안 꺼지게 (안 되는 기기도 있음) */ }
+  try {
+    let out = { blob: p.file, width: p.w, height: p.h };
+    if (p.q !== "raw") {
+      videoStatus("🎬 압축 준비 중...");
+      try {
+        out = await videoCompress(p.file, p.url, p.sec, VIDEO_Q[p.q], job, videoStatus);
+        if (!out.blob || out.blob.size < 1000) throw new Error("압축한 영상이 비어 있어요");
+      } catch (err) {
+        if (job.stopped) throw err;
+        console.warn("압축 실패", err);
+        // 압축을 못 하는 기기: 3분·20MB 안이면 원본 그대로
+        if (!p.canRaw || p.dur > VIDEO_SEC + 0.5) throw new Error(`이 기기에선 이 영상을 압축할 수 없어요 (${err.message || ""})`);
+        out = { blob: p.file, width: p.w, height: p.h };
+      }
+    }
+    if (job.stopped) throw new Error("취소했어요");
+    if (out.blob.size > VIDEO_MAX) throw new Error("영상이 너무 커요 (20MB까지)");
+    videoStatus("⬆️ 올리는 중 0%");
+    const up = await videoUpload(out.blob, job, (k) => videoStatus(`⬆️ 올리는 중 ${k}%`));
+    const item = { type: "video", text: "🎬 동영상", video: up.url, poster: p.poster, dur: Math.round(p.sec * 10) / 10, w: out.width || p.w, h: out.height || p.h };
+    if (reply) item.reply = reply;
+    if (await sendItems([item], "🎬 동영상", null, p.room)) toast("🎬 동영상을 보냈어요. 7일 뒤 자동으로 삭제돼요");
+  } catch (err) {
+    console.warn(err);
+    toast("🎬 " + ((err && err.message) || "보내지 못했어요"));
   } finally {
-    URL.revokeObjectURL(url);
+    videoStatus("");
+    if (lock) lock.release().catch(() => {});
+    URL.revokeObjectURL(p.url);
+    videoJob = null;
     videoBusy = false;
   }
 });
+// 새 문자가 오면 대화창을 다시 그리는데, 그때 보던 영상이 처음으로 돌아가지 않게 <video> 는 그대로 다시 씀
+const videoEls = new Map(); // 메시지 번호 → <video>
+function videoStopAll() {
+  for (const v of videoEls.values()) { try { v.pause(); } catch (e) { /* 괜찮음 */ } }
+  videoEls.clear();
+}
+function videoLeftText(at) {
+  const left = at + VIDEO_KEEP - Date.now();
+  if (left <= 0) return "";
+  const days = left > 86400000 ? Math.ceil(left / 86400000) : 0, hours = Math.max(1, Math.floor(left / 3600000));
+  return days >= 1 ? `🗑️ ${days}일 뒤 자동 삭제` : `🗑️ ${hours}시간 뒤 자동 삭제`;
+}
 function videoBubble(m) {
   const box = el("div", "bubble video-b");
-  const v = document.createElement("video");
-  v.controls = true; v.playsInline = true; v.preload = "none";
-  v.setAttribute("playsinline", "");
-  if (m.poster && /^data:image\/jpeg;base64,/.test(m.poster)) v.poster = m.poster;
-  if (/^https:\/\/onchat\.joshlee151001\.workers\.dev\/v\/[A-Za-z0-9_-]{20,40}$/.test(m.video || "")) v.src = m.video;
-  if (m.w && m.h) v.style.aspectRatio = `${m.w} / ${m.h}`;
-  v.addEventListener("error", () => { box.replaceChildren(el("div", "video-gone", "🎬 보관 기간(7일)이 지난 동영상이에요")); });
-  box.append(v, el("div", "video-dur", `🎬 ${fmtDur(Math.round(m.dur || 0))}`));
+  const at = m.clientAt || Date.now();
+  const left = videoLeftText(at);
+  if (!left) {
+    videoEls.delete(m.id);
+    box.append(el("div", "video-gone", "🗑️ 보관 기간(7일)이 지나서 삭제된 동영상이에요"));
+    return box;
+  }
+  const src = /^https:\/\/onchat\.joshlee151001\.workers\.dev\/v\/[A-Za-z0-9_-]{20,40}$/.test(m.video || "") ? m.video : "";
+  let v = m.id && videoEls.get(m.id);
+  if (!v || v.dataset.src !== src) {
+    v = document.createElement("video");
+    v.controls = true; v.playsInline = true; v.preload = "none";
+    v.setAttribute("playsinline", "");
+    v.dataset.src = src;
+    if (m.poster && /^data:image\/jpeg;base64,/.test(m.poster)) v.poster = m.poster;
+    if (src) v.src = src;
+    if (m.w && m.h) v.style.aspectRatio = `${m.w} / ${m.h}`;
+    if (m.id) {
+      videoEls.set(m.id, v);
+      if (videoEls.size > 40) { const [k, old] = videoEls.entries().next().value; if (old.paused) videoEls.delete(k); }
+    }
+  }
+  const playing = v.isConnected && !v.paused && !v.ended;
+  const note = el("div", "video-note", left);
+  v.onerror = () => { note.textContent = "⚠️ 재생하지 못했어요 (인터넷을 확인하거나 다른 기기에서 열어 보세요)"; };
+  if (v.error) v.onerror();
+  const foot = el("div", "video-foot");
+  const save = el("button", "video-save", "📥 저장");
+  save.type = "button";
+  save.addEventListener("click", (e) => { e.stopPropagation(); saveMedia(src, `onchat-${at}`, save); });
+  const big = el("button", "video-save", "⛶ 크게");
+  big.type = "button";
+  big.addEventListener("click", (e) => { e.stopPropagation(); openVideoBig(v, src, at); });
+  const btns = el("div", "video-btns");
+  btns.append(big, save);
+  foot.append(note, btns);
+  box.append(v, el("div", "video-dur", `🎬 ${fmtDur(Math.round(m.dur || 0))}`), foot);
+  if (playing) setTimeout(() => { if (v.isConnected && v.paused) v.play().catch(() => {}); }, 0); // 옮기면 멈춰서 이어서 틀기
   return box;
 }
 
@@ -11300,7 +11593,7 @@ function openRoomSmart(id) {
   const frame = document.createElement("iframe");
   frame.src = `${location.pathname}?room=${encodeURIComponent(id)}&pane=1`;
   frame.title = "채팅방";
-  frame.setAttribute("allow", "camera; microphone; geolocation; clipboard-write; autoplay");
+  frame.setAttribute("allow", "camera; microphone; geolocation; clipboard-write; autoplay; fullscreen; web-share");
   wrap.append(frame);
   panes.push({ id, wrap, frame });
   layoutPanes();

@@ -11,10 +11,10 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261226c">
+  <link rel="stylesheet" href="css/style.css?b=20261227b">
   <!-- 빨리 열리게: 필요한 프로그램 파일을 한꺼번에 미리 받기 -->
-  <link rel="modulepreload" href="js/app.js?b=20261226c">
-  <link rel="modulepreload" href="js/emoticons.js?b=20261226c">
+  <link rel="modulepreload" href="js/app.js?b=20261227b">
+  <link rel="modulepreload" href="js/emoticons.js?b=20261227b">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
@@ -786,7 +786,22 @@
         </div>
       </div>
     </div>
-    <div id="video-status" class="video-status hidden"></div>
+    <div id="video-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head"><h3>🎬 동영상 보내기</h3><button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div class="video-pick">
+          <img id="video-pick-pic" class="hidden" alt="동영상 미리보기">
+          <div><div id="video-pick-info" class="video-pick-info"></div><div id="video-pick-cut" class="video-pick-cut"></div></div>
+        </div>
+        <div id="video-q-title" class="ugc-pl"></div>
+        <div id="video-q-list" class="video-q"></div>
+        <p id="video-raw-tip" class="oc-help hidden">원본은 상대 기기에 따라 재생이 안 될 수 있어요. 안 나오면 '고화질'로 보내 보세요.</p>
+        <div id="video-quota" class="video-quota"></div>
+        <div class="video-del">🗑️ 보낸 동영상은 <b>7일 뒤 자동으로 삭제</b>돼요. 간직할 영상은 따로 저장해 두세요.</div>
+        <button id="video-send" class="btn" type="button">보내기</button>
+      </div>
+    </div>
+    <div id="video-status" class="video-status hidden"><span id="video-status-text"></span><button id="video-status-cancel" type="button">취소</button></div>
 
     <div id="egg-modal" class="overlay hidden">
       <div class="sheet egg-sheet">
@@ -1214,7 +1229,7 @@
           <button id="menu-poll">📊 투표 만들기</button>
           <button id="menu-rps">✊ 가위바위보 하기</button>
           <button id="menu-chess">♟️ 체스 두기</button>
-          <button id="menu-video">🎬 동영상 보내기 (20초)</button>
+          <button id="menu-video">🎬 동영상 보내기 (3분까지)</button>
           <button id="menu-loc">📍 내 위치 보내기</button>
           <button id="menu-bg">🎨 채팅방 배경</button>
           <button id="menu-album">🖼️ 사진 모아보기</button>
@@ -1332,8 +1347,15 @@
     </div>
 
     <!-- ========== 사진 크게 보기 ========== -->
+    <div id="vbig" class="vbig hidden">
+      <video id="vbig-video" controls playsinline></video>
+      <button id="vbig-save" class="vbig-btn" type="button">📥 저장</button>
+      <button id="vbig-close" class="vbig-btn x" type="button" aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
     <div id="viewer" class="hidden">
+      <button id="viewer-full" class="viewer-full" type="button" aria-label="화면 꽉 채우기">⛶</button>
       <img id="viewer-img" alt="사진">
+      <button id="viewer-save" class="viewer-save" type="button">📥 사진 저장</button>
       <button id="viewer-close" class="icon-btn" aria-label="닫기">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
@@ -1341,6 +1363,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261226c"></script>
+  <script type="module" src="js/app.js?b=20261227b"></script>
 </body>
 </html>
