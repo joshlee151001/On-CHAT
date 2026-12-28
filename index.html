@@ -11,10 +11,10 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="OnChat">
-  <link rel="stylesheet" href="css/style.css?b=20261227b">
+  <link rel="stylesheet" href="css/style.css?b=20261228a">
   <!-- 빨리 열리게: 필요한 프로그램 파일을 한꺼번에 미리 받기 -->
-  <link rel="modulepreload" href="js/app.js?b=20261227b">
-  <link rel="modulepreload" href="js/emoticons.js?b=20261227b">
+  <link rel="modulepreload" href="js/app.js?b=20261228a">
+  <link rel="modulepreload" href="js/emoticons.js?b=20261228a">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
@@ -643,6 +643,24 @@
       </div>
     </div>
 
+    <!-- ========== 할 일 만들기 ========== -->
+    <div id="todo-modal" class="overlay hidden">
+      <div class="sheet scroll">
+        <div class="sheet-head">
+          <h3>☑️ 할 일 만들기</h3>
+          <button class="icon-btn" data-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <form id="todo-form" class="form">
+          <label class="field-label" for="todo-q">제목 (안 써도 돼요)</label>
+          <input id="todo-q" class="input" type="text" maxlength="60" placeholder="예: 숙제">
+          <label class="field-label">할 일 (20개까지)</label>
+          <div id="todo-items" class="poll-opts"></div>
+          <button id="todo-add" class="link-btn" type="button">+ 할 일 추가</button>
+          <button class="btn" type="submit">할 일 올리기</button>
+        </form>
+      </div>
+    </div>
+
     <!-- ========== 투표 만들기 ========== -->
     <div id="poll-modal" class="overlay hidden">
       <div class="sheet scroll">
@@ -1226,6 +1244,7 @@
         </div>
         <div id="menu-members" class="menu-members"></div>
         <div class="menu-list">
+          <button id="menu-todo">☑️ 할 일 만들기</button>
           <button id="menu-poll">📊 투표 만들기</button>
           <button id="menu-rps">✊ 가위바위보 하기</button>
           <button id="menu-chess">♟️ 체스 두기</button>
@@ -1363,6 +1382,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?b=20261227b"></script>
+  <script type="module" src="js/app.js?b=20261228a"></script>
 </body>
 </html>

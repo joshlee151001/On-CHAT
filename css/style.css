@@ -1823,3 +1823,13 @@ body.gamechat #chess-exit { display: block; }
 .vbig-btn.x svg { width: 22px; height: 22px; display: block; }
 .viewer-full { position: absolute; top: 12px; left: 12px; width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(255,255,255,.18); color: #fff; font-size: 19px; }
 .viewer-full.hidden { display: none; }
+.photo-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.msg.mine .photo-wrap { align-items: flex-end; }
+.photo-foot { display: flex; gap: 5px; }
+.photo-foot button { border: 1px solid var(--border); border-radius: 10px; padding: 4px 9px; background: var(--sheet); color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.photo-foot button:disabled { opacity: .6; }
+.news-ver.old { margin-top: 14px; opacity: .75; }
+.todo .todo-bar { height: 6px; border-radius: 3px; background: var(--input-bg); overflow: hidden; margin-bottom: 10px; }
+.todo .todo-bar i { display: block; height: 100%; border-radius: 3px; background: var(--primary); }
+.todo .poll-item.on .t { text-decoration: line-through; opacity: .6; }
+.todo .poll-item .who { flex-shrink: 0; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-sub); }

@@ -1,5 +1,5 @@
 // 온챗 기능 전체 (원래 index.html 안에 있던 <script type="module">)
-import { EMOTICONS } from "./emoticons.js?b=20261227b";
+import { EMOTICONS } from "./emoticons.js?b=20261228a";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {
   getAuth,
@@ -69,8 +69,15 @@ const firebaseConfig = {
 
 // 👉 Cloudflare 알림 서버 주소 (예: "https://onchat-push.아이디.workers.dev"). 비어 있으면 앱 꺼진 알림은 꺼짐
 const APP_VERSION = "2026.11.28a"; // 설정 맨 아래에 보임 (새 버전 받았는지 확인용)
-// 사람들에게 보이는 버전은 제작자가 설정에서 정함 (기본 V1.2.4)
-const DEFAULT_SHOWN_VERSION = "V1.2.4";
+// 사람들에게 보이는 버전: 코드를 업데이트할 때마다 여기 숫자를 올림 (작은 변경 = 끝자리, 새 기능 = 가운데)
+// 제작자가 앱에서 정한 버전(official.appVersion)은 이것보다 높을 때만 보여요
+const DEFAULT_SHOWN_VERSION = "V1.4.0";
+function verNums(v) { return (String(v).match(/\d+/g) || []).slice(0, 4).map(Number); }
+function pickVersion(saved) {
+  const x = verNums(saved), y = verNums(DEFAULT_SHOWN_VERSION);
+  for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? saved : DEFAULT_SHOWN_VERSION;
+  return DEFAULT_SHOWN_VERSION;
+}
 let shownVersion = DEFAULT_SHOWN_VERSION;
 function renderShownVersion() {
   const v = document.getElementById("app-version");
@@ -819,7 +826,7 @@ function startOfficial(phone) {
   const stops = [];
   stops.push(onSnapshot(doc(db, "official", OC_ID), (snap) => {
     ocProfile = snap.exists() ? { ...OC_DEFAULT, ...snap.data() } : { ...OC_DEFAULT };
-    shownVersion = (snap.exists() && typeof snap.data().appVersion === "string" && snap.data().appVersion.trim()) ? snap.data().appVersion.trim().slice(0, 20) : DEFAULT_SHOWN_VERSION;
+    shownVersion = pickVersion(snap.exists() && typeof snap.data().appVersion === "string" ? snap.data().appVersion.trim().slice(0, 20) : "");
     renderShownVersion();
     renderOcRow();
     renderOcHead();
@@ -2235,6 +2242,7 @@ let asBusy = false;
 function asText(m) {
   if (m.deleted || m.type === "system" || m.type === "image" || m.type === "voice" || m.type === "emoticon" || m.type === "rps" || m.type === "chess" || m.type === "video" || m.type === "loc") return "";
   if (m.type === "poll") return [(m.poll || {}).q, ...(((m.poll || {}).opts) || [])].filter(Boolean).join(" ");
+  if (m.type === "todo") return [(m.todo || {}).q, ...(((m.todo || {}).items) || [])].filter(Boolean).join(" ");
   return String(m.text || "");
 }
 async function asRoomMsgs(room) {
@@ -2907,28 +2915,47 @@ setInterval(runScheduled, 15000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(runScheduled, 1500); });
 
 /* ================= 업데이트 소식 ================= */
-const NEWS = {
-  id: "2026.11.28c",
-  title: "🎉 온챗이 업데이트됐어요!",
-  items: [
-    "🎂 <b>생일 알림</b> — 프로필 편집에서 생일을 넣으면 친구들에게 알려져요. 친구 생일엔 친구 탭 위에 보여요",
-    "👀 <b>방문자 수</b> — 내 프로필을 오늘 몇 명이 봤는지 숫자로 보여요 (누가 봤는지는 안 보여요)",
-    "❤️ <b>메시지 공감</b> — 메시지를 꾹 누르면 ❤️👍😆😮😢🔥로 공감해요",
-    "📊 <b>투표</b> · 🎨 <b>채팅방 배경</b> — 채팅방 메뉴(≡)에서 만들고 바꿔요",
-  ],
-};
+// 업데이트할 때마다 맨 위에 추가. 맨 위 id 가 바뀌면 사람들에게 창이 한 번 떠요 (작은 수정이면 id 는 그대로 두고 items 에만 추가)
+const NEWS_LIST = [
+  { id: "V1.4.0", ver: "V1.4.0", date: "2026.12.28", items: [
+    "☑️ <b>할 일 체크</b> — 채팅방 메뉴(☰)의 '할 일 만들기'로 목록을 올리면, 방 사람 모두가 같이 체크해요",
+  ] },
+  { id: "V1.3.0", ver: "V1.3.0", date: "2026.12.27", items: [
+    "🎬 <b>동영상 3분까지</b> — 자동으로 압축해서 보내요. 20초까지는 화질도 고를 수 있어요 (7일 뒤 자동 삭제)",
+    "📥 <b>사진·동영상 저장</b> — 사진과 동영상 밑의 '저장'을 눌러요",
+    "⛶ <b>크게 보기</b> — 사진과 동영상을 화면 가득 볼 수 있어요",
+    "🔐 <b>새 기기 로그인 확인</b> — 처음 쓰는 기기는 원래 기기에 나온 숫자 4자리를 넣어야 들어와요",
+  ] },
+  { ver: "12월 하순", date: "2026.12.20 ~ 26", items: [
+    "♟️ <b>체스</b>와 <b>게임챗</b> — 얼굴 보면서 체스를 둬요",
+    "📍 <b>위치 보내기</b> · 📝 <b>나와의 채팅</b>",
+    "🪟 <b>컴퓨터에서 채팅방 3개 같이 보기</b> — 설정에서 켜요",
+    "🖱️ 컴퓨터에서 말풍선에 마우스를 올리면 답장·감정 표현 버튼이 나와요",
+    "🥚 온챗 어딘가에 <b>숨은 업적</b>이 있어요. 찾으면 코인!",
+  ] },
+  { ver: "12월 중순", date: "2026.12.13 ~ 17", items: [
+    "🎨 <b>이모티콘 만들기</b> — 상점에서 직접 그려요. 뽑히면 모두가 써요",
+    "📹 <b>비디오챗</b> · ✊ <b>가위바위보</b>",
+    "🛍️ <b>상점 탭</b> — 이모티콘, 프로필 테두리, 채팅방 배경, 이벤트",
+    "🔎 <b>모든 대화에서 찾기</b> · 👉 채팅 목록 옆으로 밀기",
+  ] },
+  { ver: "11월", date: "2026.11.28", items: [
+    "🎂 생일 알림 · 👀 방문자 수 · ❤️ 메시지 공감 · 📊 투표 · 🎨 채팅방 배경",
+  ] },
+];
+const NEWS = NEWS_LIST[0];
 const NEWS_KEY = "onchat-news-seen";
 function openNews(markSeen) {
-  $("news-title").textContent = NEWS.title;
-  const body = $("news-body");
-  const ver = el("div", "news-ver", "OnChat " + shownVersion);
-  const ul = el("ul");
-  for (const html of NEWS.items) {
-    const li = el("li");
-    li.innerHTML = html; // 앱에 직접 쓴 글만 (사용자 입력 아님)
-    ul.append(li);
-  }
-  body.replaceChildren(ver, ul);
+  $("news-title").textContent = "🎉 업데이트 소식";
+  $("news-body").replaceChildren(...NEWS_LIST.flatMap((n, k) => {
+    const ul = el("ul");
+    for (const html of n.items) {
+      const li = el("li");
+      li.innerHTML = html; // 앱에 직접 쓴 글만 (사용자 입력 아님)
+      ul.append(li);
+    }
+    return [el("div", "news-ver" + (k ? " old" : ""), `${k ? "" : "✨ 새 버전 "}${n.ver} · ${n.date}`), ul];
+  }));
   openModal("news-modal");
   if (markSeen) try { localStorage.setItem(NEWS_KEY, NEWS.id); } catch (e) { /* 괜찮음 */ }
 }
@@ -3225,6 +3252,7 @@ $("ver-row").addEventListener("click", async () => {
   if (v === null) return;
   const val = v.trim().slice(0, 20);
   if (!val) return toast("버전을 입력해 주세요");
+  if (pickVersion(val) !== val && val !== DEFAULT_SHOWN_VERSION) return toast(`지금 앱 버전(${DEFAULT_SHOWN_VERSION})보다 높은 버전만 넣을 수 있어요`);
   try {
     const u = ocUser();
     await setDoc(doc(db, "official", OC_ID), {
@@ -3545,6 +3573,132 @@ function showVoters(m) {
   });
   $("likes-list").replaceChildren(...nodes);
   openModal("likes-modal");
+}
+
+/* ================= 할 일 체크 =================
+ * 메시지 { type:"todo", todo:{ q:제목, items:["할 일",...] }, checks:{ "0": 체크한 사람 번호, ... } }
+ * 방 사람 누구나 체크/체크 풀기/할 일 추가를 할 수 있어요. 순서 번호로 체크를 저장하니까 가운데를 빼거나 순서를 바꾸면 안 돼요 (맨 뒤에 추가만)
+ */
+const TODO_MAX = 20;
+function todoRow() {
+  const row = el("div", "poll-opt-row");
+  const inp = el("input", "input");
+  inp.type = "text";
+  inp.maxLength = 60;
+  inp.placeholder = "할 일";
+  inp.enterKeyHint = "next";
+  // 엔터 = 다음 칸 (마지막 칸이면 새 칸)
+  inp.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    if (row.nextElementSibling) row.nextElementSibling.querySelector("input").focus();
+    else if (inp.value.trim()) $("todo-add").click();
+  });
+  const del = el("button", "", "✕");
+  del.type = "button";
+  del.setAttribute("aria-label", "할 일 빼기");
+  del.addEventListener("click", () => { if ($("todo-items").children.length > 1) row.remove(); else inp.value = ""; });
+  row.append(inp, del);
+  return row;
+}
+$("menu-todo").addEventListener("click", () => {
+  if (!currentRoom) return;
+  if (banActive(myBan)) return toast("정지된 계정은 할 일을 만들 수 없어요");
+  closeModal("room-menu");
+  $("todo-form").reset();
+  $("todo-items").replaceChildren(todoRow(), todoRow(), todoRow());
+  openModal("todo-modal");
+  setTimeout(() => $("todo-items").querySelector("input").focus(), 80);
+});
+$("todo-add").addEventListener("click", () => {
+  if ($("todo-items").children.length >= TODO_MAX) return toast(`할 일은 ${TODO_MAX}개까지예요`);
+  const r = todoRow();
+  $("todo-items").append(r);
+  r.querySelector("input").focus();
+});
+$("todo-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const room = currentRoom;
+  if (!room) return;
+  const q = $("todo-q").value.trim().slice(0, 60) || "할 일";
+  const items = [...$("todo-items").querySelectorAll("input")].map((i) => i.value.trim().slice(0, 60)).filter(Boolean).slice(0, TODO_MAX);
+  if (!items.length) return toast("할 일을 하나 이상 써 주세요");
+  closeModal("todo-modal");
+  await sendItems([{ type: "todo", text: `☑️ ${q}`, todo: { q, items }, checks: {} }], `☑️ ${q}`, null, room);
+});
+function todoItems(m) { return m.todo && Array.isArray(m.todo.items) ? m.todo.items.slice(0, TODO_MAX) : []; }
+function todoBubble(m) {
+  const items = todoItems(m);
+  const checks = m.checks || {};
+  const done = items.filter((_, i) => checks[i]).length;
+  const all = items.length > 0 && done === items.length;
+  const box = el("div", "bubble poll multi todo" + (all ? " all" : ""));
+  const bar = el("div", "todo-bar");
+  const fill = el("i");
+  fill.style.width = Math.round((done / Math.max(1, items.length)) * 100) + "%";
+  bar.append(fill);
+  box.append(
+    el("div", "poll-q", "☑️ " + ((m.todo && m.todo.q) || "할 일")),
+    el("div", "poll-sub", all ? "🎉 다 했어요!" : `${items.length}개 중 ${done}개 했어요`),
+    bar
+  );
+  items.forEach((t, i) => {
+    const by = checks[i];
+    const item = el("button", "poll-item" + (by ? " on" : ""));
+    item.type = "button";
+    item.disabled = banActive(myBan);
+    item.setAttribute("role", "checkbox");
+    item.setAttribute("aria-checked", by ? "true" : "false");
+    item.append(el("span", "ck", by ? "✓" : ""), el("span", "t", String(t)));
+    if (by) item.append(el("span", "who", by === myPhone ? "나" : nameOf(by)));
+    item.addEventListener("click", (e) => { e.stopPropagation(); if (!longPressed) toggleTodo(m, i); });
+    box.append(item);
+  });
+  if (items.length < TODO_MAX && !banActive(myBan)) {
+    const foot = el("div", "poll-foot");
+    const add = el("button", "", "+ 할 일 추가");
+    add.type = "button";
+    add.addEventListener("click", (e) => { e.stopPropagation(); if (!longPressed) addTodo(m); });
+    foot.append(add);
+    box.append(foot);
+  }
+  return box;
+}
+async function toggleTodo(m, i) {
+  const room = currentRoom;
+  if (!room) return;
+  if (!navigator.onLine) return toast("📶 인터넷이 연결되면 체크할 수 있어요");
+  const checks = { ...(m.checks || {}) };
+  const on = !checks[i];
+  if (on) checks[i] = myPhone; else delete checks[i];
+  patchLocalMessage(m.id, { checks });
+  try {
+    await updateDoc(doc(db, "rooms", room.id, "messages", m.id), { [`checks.${i}`]: on ? myPhone : deleteField() });
+  } catch (err) {
+    console.warn(err);
+    patchLocalMessage(m.id, { checks: m.checks || {} });
+    toast("체크하지 못했어요. 한 번 더 눌러 주세요");
+  }
+}
+async function addTodo(m) {
+  const room = currentRoom;
+  if (!room) return;
+  const t = (prompt("추가할 할 일을 써 주세요") || "").trim().slice(0, 60);
+  if (!t) return;
+  // 쓰는 동안 다른 사람이 추가했을 수 있으니 지금 목록으로 확인
+  const now = roomMessages.find((x) => x.id === m.id) || m;
+  const items = todoItems(now);
+  if (now.deleted) return toast("삭제된 할 일이에요");
+  if (items.includes(t)) return toast("이미 있는 할 일이에요");
+  if (items.length >= TODO_MAX) return toast(`할 일은 ${TODO_MAX}개까지예요`);
+  patchLocalMessage(m.id, { todo: { ...now.todo, items: [...items, t] } });
+  try {
+    await updateDoc(doc(db, "rooms", room.id, "messages", m.id), { "todo.items": arrayUnion(t) });
+  } catch (err) {
+    console.warn(err);
+    patchLocalMessage(m.id, { todo: now.todo });
+    toast("추가하지 못했어요");
+  }
 }
 
 /* ================= 채팅방 배경 (이 폰에만) ================= */
@@ -7610,6 +7764,8 @@ function renderMessages(forceBottom, applyKeep = false) {
       content = voiceBubble(m);
     } else if (m.type === "poll") {
       content = pollBubble(m);
+    } else if (m.type === "todo") {
+      content = todoBubble(m);
     } else if (m.type === "rps") {
       content = rpsBubble(m);
     } else if (m.type === "chess") {
@@ -7639,6 +7795,7 @@ function renderMessages(forceBottom, applyKeep = false) {
     }
     if (!m.deleted && !m.groupMsgs) attachMessageMenu(content, m);
     if (m.groupMsgs) row.dataset.ids = m.groupMsgs.map((g) => g.id).join(",");
+    if (!m.deleted && m.type === "image") content = withPhotoButtons(content, m.groupMsgs ? m.groupMsgs.filter((g) => !g.deleted) : [m]);
 
     // 답장이면 위에 인용
     if (m.reply && !m.deleted && typeof m.reply === "object" && typeof m.reply.id === "string") {
@@ -7705,6 +7862,58 @@ function expiredPhoto() {
   return box;
 }
 
+// 사진 밑에 [⛶ 크게] [📥 저장] (여러 장이면 모두 저장)
+function withPhotoButtons(node, list) {
+  const pics = list.filter((g) => safeImage(g.image));
+  if (!pics.length) return node;
+  const many = pics.length > 1;
+  const wrap = el("div", "photo-wrap");
+  const foot = el("div", "photo-foot");
+  const big = el("button", "", "⛶ 크게");
+  big.type = "button";
+  big.addEventListener("click", (e) => { e.stopPropagation(); openViewer(safeImage(pics[0].image)); });
+  const save = el("button", "", many ? `📥 ${pics.length}장 저장` : "📥 저장");
+  save.type = "button";
+  save.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (many) savePhotos(pics, save);
+    else saveMedia(safeImage(pics[0].image), "onchat-" + pics[0].clientAt, save);
+  });
+  if (!many) foot.append(big); // 여러 장은 보고 싶은 사진을 누르면 돼요
+  foot.append(save);
+  wrap.append(node, foot);
+  return wrap;
+}
+async function savePhotos(pics, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const files = await Promise.all(pics.map(async (g, i) => {
+      const blob = await (await fetch(safeImage(g.image))).blob();
+      const type = blob.type || "image/jpeg";
+      return new File([blob], `onchat-${g.clientAt}-${i + 1}.${type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg"}`, { type });
+    }));
+    if (isIOS() && navigator.canShare && navigator.canShare({ files })) {
+      await navigator.share({ files }); // 공유 창 → '이미지 저장'
+    } else {
+      for (const f of files) {
+        const url = URL.createObjectURL(f);
+        const a2 = el("a");
+        a2.href = url; a2.download = f.name;
+        document.body.appendChild(a2);
+        a2.click();
+        a2.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        await new Promise((r) => setTimeout(r, 350)); // 한꺼번에 받으면 브라우저가 몇 장을 빼먹어서
+      }
+      toast(`📥 사진 ${files.length}장을 저장했어요`);
+    }
+  } catch (err) {
+    if (!err || err.name !== "AbortError") { console.warn(err); toast("📥 저장하지 못했어요. 한 번 더 눌러 주세요"); }
+  }
+  btn.disabled = false;
+}
+
 // 사진 바둑판 (2~4장은 2줄, 5장 이상은 3줄)
 function makePhotoGrid(photoMsgs, withMenu) {
   const grid = el("div", photoMsgs.length >= 5 ? "photo-grid cols3" : "photo-grid");
@@ -7743,6 +7952,8 @@ function makeFailedRow(f) {
     content = el("div", "bubble", `🎤 음성 메시지 (${fmtDur(first.dur || 0)})`);
   } else if (first.type === "poll") {
     content = el("div", "bubble", "📊 투표: " + ((first.poll && first.poll.q) || ""));
+  } else if (first.type === "todo") {
+    content = el("div", "bubble", first.text || "☑️ 할 일");
   } else if (first.type === "rps") {
     content = el("div", "bubble", "✊ 가위바위보");
   } else if (f.items.length > 1) {
@@ -8138,7 +8349,7 @@ function openMessageMenu(m) {
   renderMenuReacts(m);
   if (m.type === "poll") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "📊 " + ((m.poll && m.poll.q) || ""); }
   if (m.type === "rps") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = "✊ 가위바위보"; }
-  if (m.type === "chess" || m.type === "video" || m.type === "loc") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = m.text || ""; }
+  if (m.type === "chess" || m.type === "video" || m.type === "loc" || m.type === "todo") { $("mm-copy").classList.add("hidden"); $("msg-menu-preview").textContent = m.text || ""; }
   openModal("msg-menu");
 }
 
@@ -11249,7 +11460,7 @@ async function videoCompress(file, url, sec, q, job, onText) {
   const fit = Math.floor((18 * 1024 * 1024 * 8) / Math.max(1, max)) - 200000;
   let vbps = Math.min(q.vbps, fit);
   try {
-    const tool = await import("./video-tool.js?b=20261227b");
+    const tool = await import("./video-tool.js?b=20261228a");
     const t0 = Date.now();
     for (let k = 0; k < 2; k++) {
       const opt = { maxSec: max, edge: q.edge, vbps, onStart: (c) => { job.cancel = c; },
